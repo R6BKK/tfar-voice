@@ -1,91 +1,109 @@
 # TFAR Voice
 
-Voice for [Task Force Arrowhead Radio](https://github.com/michail-nikolaev/task-force-arma-3-radio) (TFAR 1.0) without TeamSpeak. The Arma server hosts the voice server, so players don't need TeamSpeak, a plugin or any other voice program: they load the mod and join.
+### [Download TFAR Voice 2.0.1](https://github.com/R6BKK/tfar-voice/releases/download/v2.0.1/tfar_voice_2.0.1.zip)
 
-**[Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3854912496)**
+One zip for the server and every player. [How to install it](#quick-start) · [All versions](https://github.com/R6BKK/tfar-voice/releases)
 
-Made for the **VTG** community and its modpack (VTG Core ships CBA and TFAR 1.0), but it works with any TFAR 1.0 setup.
+Voice for your Arma 3 group before, during and after the mission, without TeamSpeak. Outside a mission you talk in channels, as in TeamSpeak. In a mission, [Task Force Arrowhead Radio](https://github.com/michail-nikolaev/task-force-arma-3-radio) (TFAR 1.0) decides whom you hear. It switches by itself.
 
-TFAR Voice is built on [YARD](https://github.com/BrettMayson/yard) by BrettMayson. YARD did this for ACRE2, and TFAR Voice does the same for TFAR. The voice stack (transport, codec, audio, voice server and authority) comes from YARD. TFAR Voice is not affiliated with or endorsed by the YARD or TFAR teams.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/program-dark.png">
+  <img alt="The program for players: four channels with the people in them, one of them talking" src="docs/images/program-light.png" width="720">
+</picture>
 
-## How it works
+This is a modified version of [Aniflexer/tfar-voice](https://github.com/Aniflexer/tfar-voice), which is built on [YARD](https://github.com/BrettMayson/yard). It is not affiliated with or endorsed by the YARD or TFAR teams.
 
-TFAR's scripts normally talk to TeamSpeak through the `task_force_radio_pipe` extension, and TFAR's TeamSpeak plugin decides who hears whom and applies the radio effects. TFAR Voice replaces both ends:
+> **Status: being tested.** The automated tests pass, but this version has not been played in a real mission yet. Go through the [test checklist](docs/testing.md) before you rely on it.
 
-- **`tfar_voice_x64.dll`** answers the same protocol `task_force_radio_pipe` speaks. It contains a port of TFAR's TeamSpeak plugin logic to Rust: direct speech, SW/LR/airborne/underwater radios, speakers, intercom, antennas, spectators and dead players, the radio filters and effects, and the tangent sounds with their release delay.
-- **The addon** leaves TFAR's own files untouched. At startup it compiles TFAR's plugin-facing functions with `task_force_radio_pipe` replaced by `tfar_voice` and puts them in the CBA function cache, so TFAR runs unchanged against the new extension.
-- **The voice server** runs inside the Arma server process, as in YARD. Clients get a one-time token from the server over CBA events and connect to it over QUIC with Opus voice.
+## What it does
 
-## Requirements
+- **Channels** before and after the mission, and while Arma is closed, loading or restarting.
+- **Voice follows the game.** In the briefing you hear your own side or squad, in the mission TFAR takes over, and afterwards you are back in your channel. The dead talk only with the dead. Nothing reconnects in between.
+- **It runs around the clock.** The voice server is a small program of its own, and keeps running when Arma restarts.
+- **It knows your players.** Strangers need a password. Whoever has joined your Arma server is recognised by their Steam account, and can be kicked or banned.
+- **An [admin panel](#admin-panel)** for you, and a smaller one for the admins you choose.
+- **It is light.** About 20 MB of memory and 2 % of one processor core for players. With 200 simulated players, the server program used 35 MB and a third of one core.
+- **TFAR stays unchanged**, with its radios, intercom, loudspeakers and effects.
 
-- [CBA A3](https://github.com/CBATeam/CBA_A3)
-- TFAR 1.0 (tested with 1.0 build `41e4192`)
-- Windows, for both clients and the server. Linux servers aren't supported yet.
-- **BattlEye disabled** on the server (see [BattlEye](#battleye)).
+## Quick start
 
-TeamSpeak is not needed. If TeamSpeak with the TFAR plugin is running, close it.
+You need a Windows server, [CBA A3](https://github.com/CBATeam/CBA_A3) and TFAR 1.0. Download the zip from the top of this page and unzip it. The server and every player need the **same version**.
 
-## Players
+### 1. Set up the server
 
-1. Load `@tfar_voice` together with CBA and TFAR (for VTG: together with VTG Core).
-2. **Options → Addon Options → TFAR Voice**: microphone mode (voice activation or push-to-talk), activation threshold, noise suppression, speech detection, automatic gain, microphone and output device.
-3. **Options → Controls → Configure Addons → TFAR Voice**: push-to-talk for direct speech, microphone mute, and a connection status panel (ping, packet loss, microphone level).
+1. Copy the `@tfar_voice` folder to the server and load it with `-mod=`, next to CBA and TFAR.
+2. Copy the `.bikey` from the mod's `keys` folder to the server's own `keys` folder. Delete older `tfar_voice` keys there.
+3. Open **UDP port 9987** in the server's firewall, and forward it on the router.
+4. Start `TFAR Voice Server.exe` from the `@tfar_voice` folder. If Windows asks about the network, choose **Allow**. The [admin panel](#admin-panel) opens.
+5. On the panel, enter a **password**. The server finds its public IP by itself and shows it at the top. If your IP changes often, enter a host name instead.
 
-TFAR's radio keys work as before. While a tangent is held, the microphone stays open. In the lobby and briefing everyone hears everyone without effects, like a TeamSpeak channel. TFAR's logic takes over when the mission starts.
+Arma servers on the same computer find the voice server by themselves.
 
-The in-game settings and messages are in Ukrainian.
+### 2. Set up every player's PC
 
-## Server administrators
+1. Add the `@tfar_voice` folder as a local mod in the Arma 3 launcher, and load it with CBA and TFAR.
+2. Start `TFAR Voice.exe` from the same folder, before Arma. Windows may not know the program yet: choose **More info**, then **Run anyway**.
+3. Under **Sound and keys**, check your microphone and headphones. Two keys can be set there:
 
-1. Load `@tfar_voice` with `-mod=` (not `-serverMod`, clients need it too) and copy `keys/tfar_voice_*.bikey` to the server's `keys` folder.
-2. In **Addon Options → TFAR Voice** (server settings), set the **public server address**: the IP or host name players use to reach the server. The environment variables `TFAR_VOICE_ADDRESS` and `TFAR_VOICE_PORT` override the settings.
-3. Open **UDP port 9987** (or the port you set) in the firewall and on the router.
-4. Voice quality (Opus bitrate) is a server setting.
+   | Key | Set it? |
+   |---|---|
+   | Microphone off and on | Recommended |
+   | Talk (push-to-talk) | Only if the microphone should open while you hold a key. Then you must |
+
+4. Close TeamSpeak. Arma can only talk to one of the two.
+5. Join the Arma server. The program finds its voice server by itself, and remembers it.
+
+To talk before you were ever on the Arma server, enter the voice server's address and password under **Voice servers**.
+
+Something doesn't work? See [Troubleshooting](docs/troubleshooting.md).
 
 ### BattlEye
 
-BattlEye blocks extensions it hasn't whitelisted on clients, and `tfar_voice_x64.dll` isn't whitelisted, so the server must run with `BattlEye = 0`. When the extension doesn't load, the mod says so in chat. The server side is not affected: BattlEye doesn't block extensions on the dedicated server.
+Players' games load no extension except TFAR's own, so BattlEye can probably stay on. This is still being tested. If somebody has no voice with it, turn it off on the server (`BattlEye = 0;`) and in the launcher.
 
-To use the mod with BattlEye on, the dll has to be submitted to BattlEye for whitelisting. A whitelist entry covers one exact file, so every new build needs a new submission.
+## Admin panel
 
-## Logs
+A page for running the voice server. The **super admin**, whoever runs the server, opens it on the server. They can make players **admins**, who get an **Admin** tab in their own program.
 
-- Client: `%LOCALAPPDATA%\Arma 3\tfar_voice.log`
-- Server: `tfar_voice_server.log` in the same folder, or in the working directory
-- RPT: lines starting with `[TFAR Voice]`. `TFAR functions patched: [true,true,true]` means the TFAR functions were redirected.
-- `TFAR_VOICE_LOG` sets the log filter, for example `TFAR_VOICE_LOG=debug`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/players-dark.png">
+  <img alt="Part of the admin panel: the rules, and the players with buttons to mute, move, kick and ban them" src="docs/images/players-light.png" width="720">
+</picture>
 
-## Building
+- **Open it:** click the blue microphone next to the clock on the server, or open `http://127.0.0.1:9988` there. It has no password, because it can only be opened on the server itself.
+- **Make someone an admin:** click **Promote** next to them, or enter their Steam ID.
 
-You need Rust, CMake and a C compiler for the bundled Opus build, and [HEMTT](https://github.com/BrettMayson/HEMTT).
+| | Super admin | Admins |
+|---|---|---|
+| Mute, move, kick and ban players | ✔ | ✔ |
+| Gather everyone in one channel | ✔ | ✔ |
+| Briefing by side, by squad, or in the channels | ✔ | ✔ |
+| Keep everyone in the channels, even during a mission | ✔ | ✔ |
+| Voice quality | ✔ | ✔ |
+| Where everyone goes after a mission, and whether the dead hear the living | ✔ | – |
+| Channels, password, address, admins | ✔ | – |
 
-```sh
-cd rust
-cargo build --release -p tfar_voice_ext --features bundled-opus
-cp target/release/tfar_voice.dll ../tfar_voice_x64.dll
-cd ..
-hemtt release
-```
+Admins can't undo what the super admin did, and can't mute, move, kick or ban each other. The [guide to the admin panel](docs/admin-panel.md) has the details.
 
-The mod is written to `.hemttout/release`. On Windows without MSVC, the `stable-x86_64-pc-windows-gnu` toolchain with a MinGW GCC works.
+## Documentation
 
-Tests: `cargo test -p tfar_voice_ext --features bundled-opus`. They cover the DSP, the plugin protocol, and an end-to-end voice server with two clients.
-
-### Layout
-
-- `addons/main`: the CBA addon (function patching, settings, keybinds, token exchange, server start)
-- `rust/voice`: the voice stack from YARD (`proto`, `net`, `codec`, `server`, `client`). TFAR Voice adds a broadcast message for plugin commands such as tangent presses.
-- `rust/tfar/ext`: the extension
-  - `plugin`: the port of TFAR's TeamSpeak plugin (protocol, state, who hears whom, rendering)
-  - `dsp`: filters, compressor, radio effects and spatialisation, ported from the plugin
-  - `host.rs`: the hosted voice server
-  - `voice.rs`: the client connection
-  - `sounds`: TFAR's radio sounds
+| Page | For |
+|---|---|
+| [Players](docs/players.md) | The program, microphone and keys, who hears whom |
+| [Server](docs/server.md) | Setup, several voice servers, bandwidth, updating |
+| [Admin panel](docs/admin-panel.md) | Channels, rules, kicks and bans |
+| [Troubleshooting](docs/troubleshooting.md) | When something doesn't work, and known problems |
+| [Test checklist](docs/testing.md) | Trying a version in the game |
+| [How it works](docs/how-it-works.md) | What happens behind the scenes |
+| [Development](docs/development.md) | Building, tests, releases, updates from the original |
+| [Changelog](CHANGELOG.md) | What changed in each version |
 
 ## Credits and license
 
-- [YARD](https://github.com/BrettMayson/yard) by BrettMayson: the voice stack and the hosted voice server design. GNU GPL v3.
-- [TFAR](https://github.com/michail-nikolaev/task-force-arma-3-radio) by Michail Nikolaev and the TFAR team: the plugin logic ported in `rust/tfar/ext` and the radio sounds. Arma Public License Share Alike (APL-SA).
+- [TFAR Voice](https://github.com/Aniflexer/tfar-voice) by Aniflexer: the mod this version is based on. GNU GPL v3.
+- [YARD](https://github.com/BrettMayson/yard) by BrettMayson: the voice stack. GNU GPL v3.
+- [TFAR](https://github.com/michail-nikolaev/task-force-arma-3-radio) by Michail Nikolaev and the TFAR team: the plugin logic ported in `rust/tfar/ext`, its bridge to the game, and the radio sounds. Arma Public License Share Alike (APL-SA).
 - [CBA A3](https://github.com/CBATeam/CBA_A3).
+- The programs also contain [Opus](https://opus-codec.org) (BSD), the RNNoise port [nnnoiseless](https://github.com/jneem/nnnoiseless) (BSD) and the open source libraries listed in `rust/Cargo.lock`, under their own licenses.
 
-The code is released under the GNU GPL v3 (see `LICENSE`). The parts adapted from TFAR (`rust/tfar/ext/src/plugin`, `rust/tfar/ext/src/dsp`, `rust/tfar/ext/sounds`) also remain under TFAR's APL-SA terms.
+The code is released under the GNU GPL v3, see [LICENSE](LICENSE). The parts adapted from TFAR (`rust/tfar/ext/src/plugin`, `rust/tfar/ext/src/dsp`, `rust/tfar/ext/sounds`, `rust/tfar/app/src/bridge.rs`) also remain under TFAR's APL-SA terms.

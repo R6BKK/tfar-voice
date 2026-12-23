@@ -1,0 +1,29 @@
+[package]
+name = "tfar_voice_server"
+description = "TFAR Voice's server program: voice, channels, accounts and the admin panel, with or without Arma"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "tfar-voice-server"
+path = "src/main.rs"
+
+[dependencies]
+acre2_voice_proto = { workspace = true }
+acre2_voice_server = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tfar_voice_link = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+acre2_voice_client = { workspace = true }
+acre2_voice_codec = { workspace = true, features = ["bundled"] }
+
+[lints]
+workspace = true

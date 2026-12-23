@@ -14,7 +14,7 @@ mod client;
 mod transport;
 
 pub use authority::{Authority, AuthorityEvent, AuthorityWelcome, IssuedToken};
-pub use client::{Client, ClientEvent, ConnectionStats};
+pub use client::{Client, ClientEvent, ConnectionStats, LoginContext};
 pub use transport::{fingerprint, parse_fingerprint};
 
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +29,8 @@ pub enum Error {
     Connection(#[from] quinn::ConnectionError),
     #[error("the server refused the connection: {0}")]
     Rejected(String),
+    #[error("this is not the server that was there before")]
+    OtherServer,
     #[error("protocol error: {0}")]
     Protocol(String),
     #[error("timed out")]

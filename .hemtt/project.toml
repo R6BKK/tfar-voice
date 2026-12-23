@@ -11,9 +11,10 @@ git_hash = 0
 include = [
     "mod.cpp",
     "tfar_voice_x64.dll",
+    "TFAR Voice.exe",
+    "TFAR Voice Server.exe",
     "LICENSE",
     "README.md",
-    "meta.cpp",
 ]
 
 [hemtt.release]

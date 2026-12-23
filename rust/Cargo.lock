@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acre2_voice_client"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "acre2_voice_codec",
  "acre2_voice_net",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "acre2_voice_codec"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "bytes",
  "opusic-c",
@@ -32,18 +32,19 @@ dependencies = [
 
 [[package]]
 name = "acre2_voice_net"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "bytes",
  "quinn",
  "rcgen",
+ "socket2",
  "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "acre2_voice_proto"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "bytes",
  "postcard",
@@ -54,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "acre2_voice_server"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "acre2_voice_net",
  "acre2_voice_proto",
@@ -674,6 +675,12 @@ name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
+
+[[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jni"
@@ -1473,6 +1480,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_json"
+version = "1.0.157"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
+]
+
+[[package]]
 name = "serde_spanned"
 version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1611,18 +1631,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "tfar_voice_app"
+version = "2.0.1"
+dependencies = [
+ "acre2_voice_client",
+ "acre2_voice_codec",
+ "acre2_voice_proto",
+ "serde",
+ "serde_json",
+ "tfar_voice_ext",
+ "tfar_voice_link",
+ "tfar_voice_server",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tfar_voice_ext"
-version = "1.0.0"
+version = "2.0.1"
 dependencies = [
  "acre2_voice_client",
  "acre2_voice_codec",
  "acre2_voice_proto",
  "acre2_voice_server",
- "anyhow",
  "bytes",
  "getrandom 0.3.4",
  "postcard",
  "serde",
+ "serde_json",
+ "tfar_voice_link",
+ "tfar_voice_server",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tfar_voice_link"
+version = "2.0.1"
+dependencies = [
+ "getrandom 0.3.4",
+ "postcard",
+ "ring",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tfar_voice_server"
+version = "2.0.1"
+dependencies = [
+ "acre2_voice_client",
+ "acre2_voice_codec",
+ "acre2_voice_proto",
+ "acre2_voice_server",
+ "serde",
+ "serde_json",
+ "tfar_voice_link",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2240,3 +2311,9 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"

@@ -1,13 +1,8 @@
-// TFAR Voice: settings, keybinds, extension callbacks.
-
-tfar_voice_fnc_ext = {
-    params ["_function", ["_args", []]];
-    ("tfar_voice" callExtension [_function, _args]) params [["_result", ""], ["_code", -1]];
-    if (_code != 0) then {
-        diag_log format ["[TFAR Voice] %1 %2 failed: %3 (%4)", _function, _args, _result, _code];
-    };
-    _result
-};
+/*
+    TFAR Voice. Players talk with a program outside the game (TFAR Voice.exe). It takes
+    TeamSpeak's place at TFAR's own bridge, so TFAR runs unchanged and players' games load no
+    other extension. Only the Arma server loads ours, which connects it to the voice server.
+*/
 
 tfar_voice_fnc_notify = {
     params ["_text"];
@@ -15,216 +10,143 @@ tfar_voice_fnc_notify = {
     diag_log format ["[TFAR Voice] %1", _text];
 };
 
-tfar_voice_fnc_applySettings = {
-    if (!hasInterface || {!(missionNamespace getVariable ["tfar_voice_initialized", false])}) exitWith {};
-    private _open = missionNamespace getVariable ["tfar_voice_vadThreshold", -45];
-    ["vox:settings", [missionNamespace getVariable ["tfar_voice_mode", "vad"], _open, _open - 5]] call tfar_voice_fnc_ext;
-    ["vox:noise", [missionNamespace getVariable ["tfar_voice_noiseSuppression", true], missionNamespace getVariable ["tfar_voice_speechDetection", true]]] call tfar_voice_fnc_ext;
-    ["vox:agc", [missionNamespace getVariable ["tfar_voice_agc", true], -20, 15]] call tfar_voice_fnc_ext;
-    ["vox:quality", [missionNamespace getVariable ["tfar_voice_quality", 2]]] call tfar_voice_fnc_ext;
-    ["audio:select", [missionNamespace getVariable ["tfar_voice_input", ""], missionNamespace getVariable ["tfar_voice_output", ""]]] call tfar_voice_fnc_ext;
+// ---- players: words for the program, over TFAR's bridge
+tfar_voice_fnc_ask = {"task_force_radio_pipe" callExtension ((["TFV"] + _this) joinString toString [9])};
+tfar_voice_fnc_tell = {"task_force_radio_pipe" callExtension (((["TFV"] + _this) joinString toString [9]) + "~")};
+
+tfar_voice_fnc_join = {
+    ["join", getPlayerUID player, getText (configFile >> "CfgPatches" >> "tfar_voice_main" >> "version")] call tfar_voice_fnc_tell;
 };
 
-tfar_voice_fnc_requestToken = {
-    if (!hasInterface || {!isMultiplayer}) exitWith {};
-    if !(missionNamespace getVariable ["tfar_voice_initialized", false]) exitWith {};
-    if ((["voice:status"] call tfar_voice_fnc_ext) in ["connected", "connecting"]) exitWith {};
-    ["tfar_voice_requestToken", [getPlayerUID player, clientOwner]] call CBA_fnc_serverEvent;
-};
-
-tfar_voice_fnc_scheduleReconnect = {
-    if (missionNamespace getVariable ["tfar_voice_reconnectPending", false]) exitWith {};
-    tfar_voice_reconnectPending = true;
-    tfar_voice_reconnectDelay = ((missionNamespace getVariable ["tfar_voice_reconnectDelay", 2.5]) * 2) min 30;
-    [{
-        tfar_voice_reconnectPending = false;
-        call tfar_voice_fnc_requestToken;
-    }, [], tfar_voice_reconnectDelay] call CBA_fnc_waitAndExecute;
-};
-
-tfar_voice_fnc_status = {
-    private _stats = parseSimpleArray (["voice:stats"] call tfar_voice_fnc_ext);
-    _stats params [["_state", "?"], ["_address", ""], ["_rtt", 0], ["_lossOut", 0], ["_lossIn", 0], ["_kin", 0], ["_kout", 0], ["_playing", 0], ["_error", ""]];
-    private _level = parseNumber (["audio:level"] call tfar_voice_fnc_ext);
-    private _stateText = switch (_state) do {
-        case "connected": {"<t color='#7fd67f'>підключено</t>"};
-        case "connecting": {"<t color='#e6c55a'>підключення…</t>"};
-        default {"<t color='#e06c6c'>не підключено</t>"};
+// Every other second: what the program has to say, and whether it needs a pass.
+tfar_voice_fnc_poll = {
+    private _answer = ["poll"] call tfar_voice_fnc_ask;
+    if ((_answer select [0, 1]) != "[") exitWith {
+        if (!tfar_voice_missing && {diag_tickTime > tfar_voice_since + 5}) then {
+            tfar_voice_missing = true;
+            ["the program isn't running, so you have no voice. Start ""TFAR Voice.exe"" from the mod's folder"] call tfar_voice_fnc_notify;
+        };
     };
-    hintSilent parseText format [
-        "<t size='1.2'>TFAR Voice</t><br/>Стан: %1<br/>Сервер: %2<br/>Пінг: %3 мс<br/>Втрати: вих %4%% / вх %5%%<br/>Трафік: %6 / %7 кбіт/с<br/>Говорять зараз: %8<br/>Мікрофон: %9 dB%10",
-        _stateText, _address, round _rtt, _lossOut toFixed 1, _lossIn toFixed 1, round _kin, round _kout, _playing, round _level,
-        ["", format ["<br/><t color='#e06c6c'>%1</t>", _error]] select (_error != "")
-    ];
+    if (tfar_voice_missing) then {
+        tfar_voice_missing = false;
+        ["the program is running"] call tfar_voice_fnc_notify;
+    };
+    (parseSimpleArray _answer) params ["", "_joined", "_needsPass", "_briefing", "_texts"];
+    tfar_voice_splitBy = _briefing;
+    {[_x] call tfar_voice_fnc_notify} forEach _texts;
+    // The program was started again in the middle of a mission.
+    if (!_joined) exitWith {call tfar_voice_fnc_join};
+    if (!_needsPass) exitWith {tfar_voice_tries = 0};
+    if (diag_tickTime > tfar_voice_nextPass) then {
+        tfar_voice_nextPass = diag_tickTime + 5;
+        tfar_voice_tries = tfar_voice_tries + 1;
+        if (tfar_voice_tries == 5) then {
+            ["the Arma server doesn't reach a voice server. Tell the admin"] call tfar_voice_fnc_notify;
+        };
+        ["tfar_voice_requestPass", [getPlayerUID player, clientOwner]] call CBA_fnc_serverEvent;
+    };
 };
+
+if (hasInterface) then {
+    tfar_voice_splitBy = "side";
+    tfar_voice_missing = false;
+    tfar_voice_since = diag_tickTime;
+    tfar_voice_nextPass = 0;
+    tfar_voice_tries = 0;
+    // TFAR's own hint would send players to TeamSpeak. Ours says what to do.
+    ["CBA_settingsInitialized", {tfar_core_noTSNotConnectedHint = true}] call CBA_fnc_addEventHandler;
+
+    ["tfar_voice_pass", {(["pass"] + _this) call tfar_voice_fnc_tell}] call CBA_fnc_addEventHandler;
+    ["tfar_voice_refused", {(["refused"] + _this) call tfar_voice_fnc_tell}] call CBA_fnc_addEventHandler;
+
+    // The program has keys of its own. These are for sticks and pedals.
+    [
+        "TFAR Voice", "tfar_voice_ptt", ["Direct speech (push-to-talk)", "Hold to talk to people nearby. The program TFAR Voice has a key for this too, which also works outside the game."],
+        {["talk", "1"] call tfar_voice_fnc_tell; false},
+        {["talk", "0"] call tfar_voice_fnc_tell; false},
+        [0, [false, false, false]]
+    ] call CBA_fnc_addKeybind;
+    [
+        "TFAR Voice", "tfar_voice_mute", ["Microphone off and on", "The program TFAR Voice has a key for this too, which also works outside the game."],
+        {["mute"] call tfar_voice_fnc_tell; true},
+        {false},
+        [0, [false, false, false]]
+    ] call CBA_fnc_addKeybind;
+};
+
+// ---- the Arma server
+[
+    "tfar_voice_port", "EDITBOX",
+    ["UDP port", "Which voice server to use, if there are several on the server's computer. Otherwise it is found by itself."],
+    ["TFAR Voice", "Server"], "9987", 1, {}, true
+] call CBA_fnc_addSetting;
+[
+    "tfar_voice_address", "EDITBOX",
+    ["Public server address", "IP or host name players reach the voice server at. Only needed if the voice server doesn't find its public IP by itself, and it isn't set on its admin panel."],
+    ["TFAR Voice", "Server"], "", 1, {}, true
+] call CBA_fnc_addSetting;
+
+if (!isServer || {!isMultiplayer}) exitWith {};
+
+tfar_voice_fnc_ext = {
+    params ["_function", ["_args", []]];
+    ("tfar_voice" callExtension [_function, _args]) params [["_result", ""], ["_code", -1]];
+    if (_code != 0) then {
+        diag_log format ["[TFAR Voice] %1 failed: %2 (%3)", _function, _result, _code];
+    };
+    _result
+};
+
+// Steam ID -> whose computer
+tfar_voice_owners = createHashMap;
+["tfar_voice_requestPass", {
+    params ["_uid", "_owner"];
+    private _user = (allUsers apply {getUserInfo _x}) select {(_x select 1) == _owner};
+    if (_user isEqualTo [] || {((_user select 0) select 2) != _uid}) exitWith {
+        diag_log format ["[TFAR Voice] %1 asked for a pass with the wrong Steam ID %2", _owner, _uid];
+    };
+    tfar_voice_owners set [_uid, _owner];
+    ["link:pass", [_uid]] call tfar_voice_fnc_ext;
+}] call CBA_fnc_addEventHandler;
 
 addMissionEventHandler ["ExtensionCallback", {
     params ["_name", "_function", "_data"];
     if (_name != "tfar_voice") exitWith {};
     private _args = parseSimpleArray _data;
     switch (_function) do {
-        // ---- player
-        case "connected": {
-            tfar_voice_reconnectDelay = 2.5;
-            ["підключено до голосового сервера"] call tfar_voice_fnc_notify;
+        case "link": {diag_log format ["[TFAR Voice] %1", _args select 0]};
+        case "pass": {
+            _args params ["_uid", "_pass", "_address", "_fingerprint"];
+            private _owner = tfar_voice_owners getOrDefault [_uid, -1];
+            if (_owner > 0) then {["tfar_voice_pass", [_uid, _address, _fingerprint, _pass], _owner] call CBA_fnc_ownerEvent};
         };
-        case "connect_failed": {
-            [format ["не вдалося підключитися: %1", _args param [0, ""]]] call tfar_voice_fnc_notify;
-            call tfar_voice_fnc_scheduleReconnect;
+        case "refused": {
+            _args params ["_uid", "_reason"];
+            private _owner = tfar_voice_owners getOrDefault [_uid, -1];
+            if (_owner > 0) then {["tfar_voice_refused", [_reason], _owner] call CBA_fnc_ownerEvent};
         };
-        case "disconnected": {
-            [format ["з'єднання втрачено: %1", _args param [0, ""]]] call tfar_voice_fnc_notify;
-            call tfar_voice_fnc_scheduleReconnect;
-        };
-        // ---- server
-        case "authority_connected": {
-            tfar_voice_serverReady = true;
-            tfar_voice_serverAddress = _args param [1, ""];
-            diag_log format ["[TFAR Voice] voice server ready, players connect to %1", tfar_voice_serverAddress];
+        case "deadhear": {
             {
-                ["authority:token", [_x]] call tfar_voice_fnc_ext;
-            } forEach (keys (missionNamespace getVariable ["tfar_voice_tokenOwners", createHashMap]));
-        };
-        case "authority_failed";
-        case "authority_disconnected": {
-            tfar_voice_serverReady = false;
-            diag_log format ["[TFAR Voice] ERROR: voice server: %1", _args param [0, ""]];
-            [{call tfar_voice_fnc_startServer}, [], 10] call CBA_fnc_waitAndExecute;
-        };
-        case "token": {
-            _args params ["_uid", "_token", "_address", "_fingerprint"];
-            private _owners = missionNamespace getVariable ["tfar_voice_tokenOwners", createHashMap];
-            private _owner = _owners getOrDefault [_uid, -1];
-            _owners deleteAt _uid;
-            if (_owner > 0) then {
-                ["tfar_voice_token", [_token, _address, _fingerprint], _owner] call CBA_fnc_ownerEvent;
-            };
-        };
-        case "token_failed": {
-            diag_log format ["[TFAR Voice] token for %1 failed: %2", _args param [0, ""], _args param [1, ""]];
+                [_x, _args select 0, 2, "server", true] call CBA_settings_fnc_set;
+            } forEach ["TFAR_spectatorCanHearFriendlies", "TFAR_spectatorCanHearEnemyUnits"];
         };
     };
 }];
 
-// ---- server side
-tfar_voice_fnc_startServer = {
-    if (!isServer || {!isMultiplayer}) exitWith {};
-    if ((["init"] call tfar_voice_fnc_ext) isEqualTo "") exitWith {
-        diag_log "[TFAR Voice] ERROR: tfar_voice_x64 extension could not be loaded on the server";
-    };
-    private _port = parseNumber (missionNamespace getVariable ["tfar_voice_port", "9987"]);
-    private _address = missionNamespace getVariable ["tfar_voice_address", ""];
-    ["server:start", [_port, _address]] call tfar_voice_fnc_ext;
-};
-
-if (isServer) then {
-    tfar_voice_serverReady = false;
-    tfar_voice_tokenOwners = createHashMap;
-    ["tfar_voice_requestToken", {
-        params ["_uid", "_owner"];
-        private _user = (allUsers apply {getUserInfo _x}) select {(_x select 1) == _owner};
-        if (_user isEqualTo [] || {((_user select 0) select 2) != _uid}) exitWith {
-            diag_log format ["[TFAR Voice] token request from %1 with wrong uid %2", _owner, _uid];
+// For the admin panel: the mission and who plays.
+tfar_voice_fnc_report = {
+    private _args = [
+        missionName,
+        time == 0,
+        (missionNamespace getVariable ["TFAR_spectatorCanHearFriendlies", true]) || {missionNamespace getVariable ["TFAR_spectatorCanHearEnemyUnits", true]}
+    ];
+    {
+        private _info = getUserInfo _x;
+        if (_info isNotEqualTo [] && {!(_info select 7)}) then {
+            private _unit = _info param [10, objNull];
+            private _state = [["dead", "alive"] select (alive _unit), "lobby"] select (isNull _unit);
+            _args append [_info select 2, _info select 3, str side group _unit, groupId group _unit, _state];
         };
-        tfar_voice_tokenOwners set [_uid, _owner];
-        if (tfar_voice_serverReady) then {
-            ["authority:token", [_uid]] call tfar_voice_fnc_ext;
-        };
-    }] call CBA_fnc_addEventHandler;
-
-    addMissionEventHandler ["PlayerDisconnected", {
-        params ["", "_uid"];
-        if (tfar_voice_serverReady && {_uid != ""}) then {
-            ["authority:remove", [_uid]] call tfar_voice_fnc_ext;
-        };
-    }];
-};
-
-// ---- settings
-private _category = ["TFAR Voice", "Голос"];
-[
-    "tfar_voice_address", "EDITBOX",
-    ["Публічна адреса сервера", "IP або домен, за яким гравці підключаються до голосового сервера (порт можна дописати через двокрапку). Обов'язково для виділеного сервера."],
-    ["TFAR Voice", "Сервер"], "", 1, {}, true
-] call CBA_fnc_addSetting;
-[
-    "tfar_voice_port", "EDITBOX",
-    ["UDP-порт", "Порт голосового сервера. Його треба відкрити на сервері (UDP)."],
-    ["TFAR Voice", "Сервер"], "9987", 1, {}, true
-] call CBA_fnc_addSetting;
-[
-    "tfar_voice_quality", "LIST",
-    ["Якість голосу", "Бітрейт Opus для всіх гравців."],
-    ["TFAR Voice", "Сервер"], [[0, 1, 2, 3], ["Низька (24 кбіт/с)", "Стандартна (32 кбіт/с)", "Висока (40 кбіт/с)", "Найвища (56 кбіт/с)"], 2], 1,
-    {call tfar_voice_fnc_applySettings}
-] call CBA_fnc_addSetting;
-
-if (hasInterface) then {
-    tfar_voice_initialized = (["init"] call tfar_voice_fnc_ext) isNotEqualTo "";
-
-    private _devices = if (tfar_voice_initialized) then {parseSimpleArray (["audio:devices"] call tfar_voice_fnc_ext)} else {[[], []]};
-    _devices params [["_inputs", []], ["_outputs", []]];
-    private _list = {
-        params ["_devs"];
-        [[""] + (_devs apply {_x select 0}), ["За замовчуванням (Windows)"] + (_devs apply {_x select 1}), 0]
-    };
-
-    [
-        "tfar_voice_mode", "LIST", ["Режим мікрофона", "Активація голосом або тільки за клавішею (Push-to-talk)."],
-        _category, [["vad", "ptt"], ["Активація голосом", "Push-to-talk"], 0], 0, {call tfar_voice_fnc_applySettings}
-    ] call CBA_fnc_addSetting;
-    [
-        "tfar_voice_vadThreshold", "SLIDER", ["Поріг активації (dB)", "Нижче значення: чутливіший мікрофон. Звичайна мова: від -30 до -10 dB."],
-        _category, [-70, -10, -45, 0], 0, {call tfar_voice_fnc_applySettings}
-    ] call CBA_fnc_addSetting;
-    [
-        "tfar_voice_noiseSuppression", "CHECKBOX", ["Шумозаглушення", "Прибирає фоновий шум (вентилятори, клавіатуру) з того, що чують інші."],
-        _category, true, 0, {call tfar_voice_fnc_applySettings}
-    ] call CBA_fnc_addSetting;
-    [
-        "tfar_voice_speechDetection", "CHECKBOX", ["Розпізнавання мови", "Активація голосом спрацьовує тільки на мову, а не на будь-який гучний звук."],
-        _category, true, 0, {call tfar_voice_fnc_applySettings}
-    ] call CBA_fnc_addSetting;
-    [
-        "tfar_voice_agc", "CHECKBOX", ["Автогучність мікрофона", "Вирівнює гучність вашого голосу."],
-        _category, true, 0, {call tfar_voice_fnc_applySettings}
-    ] call CBA_fnc_addSetting;
-    [
-        "tfar_voice_input", "LIST", ["Мікрофон", "Пристрій запису."],
-        _category, [_inputs] call _list, 0, {call tfar_voice_fnc_applySettings}
-    ] call CBA_fnc_addSetting;
-    [
-        "tfar_voice_output", "LIST", ["Навушники / динаміки", "Пристрій відтворення."],
-        _category, [_outputs] call _list, 0, {call tfar_voice_fnc_applySettings}
-    ] call CBA_fnc_addSetting;
-
-    [
-        "TFAR Voice", "tfar_voice_ptt", ["Пряма мова (Push-to-talk)", "Затисніть, щоб говорити голосом поруч (у режимі Push-to-talk або завжди)."],
-        {["vox:ptt", [true]] call tfar_voice_fnc_ext; false},
-        {["vox:ptt", [false]] call tfar_voice_fnc_ext; false},
-        [0, [false, false, false]]
-    ] call CBA_fnc_addKeybind;
-    [
-        "TFAR Voice", "tfar_voice_mute", ["Вимкнути мікрофон", "Перемикає мікрофон."],
-        {
-            tfar_voice_muted = !(missionNamespace getVariable ["tfar_voice_muted", false]);
-            ["vox:mute", [tfar_voice_muted]] call tfar_voice_fnc_ext;
-            [["мікрофон увімкнено", "мікрофон вимкнено"] select tfar_voice_muted] call tfar_voice_fnc_notify;
-            true
-        },
-        {false},
-        [0, [false, false, false]]
-    ] call CBA_fnc_addKeybind;
-    [
-        "TFAR Voice", "tfar_voice_status", ["Стан голосового зв'язку", "Показує підключення, пінг і рівень мікрофона."],
-        {call tfar_voice_fnc_status; true},
-        {false},
-        [0, [false, false, false]]
-    ] call CBA_fnc_addKeybind;
-
-    ["tfar_voice_token", {
-        params ["_token", "_address", "_fingerprint"];
-        if (_token isEqualTo "") exitWith {};
-        ["voice:connect", [_address, _token, _fingerprint]] call tfar_voice_fnc_ext;
-    }] call CBA_fnc_addEventHandler;
+    } forEach allUsers;
+    ["link:state", _args] call tfar_voice_fnc_ext;
 };

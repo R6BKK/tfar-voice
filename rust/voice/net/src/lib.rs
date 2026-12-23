@@ -20,10 +20,25 @@ use quinn::{
     udp::{RecvMeta, Transmit},
 };
 
+/// Windows only keeps 64 KB for a socket. When everyone connects at once, or talks at once, the
+/// server needs more, or packets are lost before it gets to them.
+const SERVER_BUFFER: usize = 8 * 1024 * 1024;
+const CLIENT_BUFFER: usize = 1024 * 1024;
+
+fn open(addr: SocketAddr, server: bool) -> io::Result<StdUdpSocket> {
+    let socket = StdUdpSocket::bind(addr)?;
+    let size = if server { SERVER_BUFFER } else { CLIENT_BUFFER };
+    let s = socket2::SockRef::from(&socket);
+    if let Err(e) = s.set_recv_buffer_size(size).and_then(|()| s.set_send_buffer_size(size)) {
+        tracing::warn!(error = %e, "the system doesn't allow larger buffers");
+    }
+    Ok(socket)
+}
+
 /// Binds a QUIC endpoint on `addr` (a server if `server_config` is given). Must be called inside
 /// a tokio runtime.
 pub fn bind(addr: SocketAddr, server_config: Option<ServerConfig>) -> io::Result<Endpoint> {
-    let socket = StdUdpSocket::bind(addr)?;
+    let socket = open(addr, server_config.is_some())?;
     match Endpoint::new(
         EndpointConfig::default(),
         server_config.clone(),
@@ -40,7 +55,7 @@ pub fn bind(addr: SocketAddr, server_config: Option<ServerConfig>) -> io::Result
 
 /// Binds an endpoint on a plain UDP socket (no ECN, packet info or GSO).
 pub fn bind_plain(addr: SocketAddr, server_config: Option<ServerConfig>) -> io::Result<Endpoint> {
-    let socket = StdUdpSocket::bind(addr)?;
+    let socket = open(addr, server_config.is_some())?;
     socket.set_nonblocking(true)?;
     let socket = PlainUdp {
         io: tokio::net::UdpSocket::from_std(socket)?,

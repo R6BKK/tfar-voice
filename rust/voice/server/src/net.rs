@@ -19,8 +19,8 @@ use std::{
 };
 
 use acre2_voice_proto::{
-    ALPN_AUTHORITY, ALPN_CLIENT, AuthorityMsg, ClientMsg, PROTOCOL_VERSION, PeerId, ServerMsg,
-    ServerToAuthorityMsg, Token, TxId, datagram::ClientVoice, frame,
+    ALPN_AUTHORITY, ALPN_CLIENT, AuthorityMsg, ClientMsg, LOGIN_LABEL, PROTOCOL_VERSION, PeerId,
+    ServerMsg, ServerToAuthorityMsg, Token, TxId, datagram::ClientVoice, frame,
 };
 use anyhow::Context;
 use arc_swap::ArcSwap;
@@ -34,6 +34,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    app::{App, Effect},
     config::Config,
     identity::Identity,
     ratelimit::{
@@ -59,6 +60,8 @@ pub mod close_code {
 
 /// Largest game broadcast relayed to other clients.
 const MAX_BROADCAST_LEN: usize = 4096;
+/// Game servers that can be connected at once, with an application.
+const MAX_AUTHORITIES: usize = 16;
 
 fn close(conn: &Connection, code: u32, reason: &str) {
     conn.close(VarInt::from_u32(code), reason.as_bytes());
@@ -73,11 +76,39 @@ pub struct Server {
     fingerprint: [u8; 32],
     core: JoinHandle<()>,
     accept: JoinHandle<()>,
+    events: mpsc::Sender<Event>,
+}
+
+/// Lets the application act on its own account, from any thread.
+#[derive(Debug, Clone)]
+pub struct Handle(mpsc::Sender<Event>);
+
+impl Handle {
+    /// Dropped if the server has stopped or is hopelessly behind.
+    pub fn apply(&self, effects: Vec<Effect>) {
+        if !effects.is_empty() && self.0.try_send(Event::Effects(effects)).is_err() {
+            warn!("the voice server isn't taking orders");
+        }
+    }
 }
 
 impl Server {
     /// Binds the endpoint and starts serving.
     pub fn start(config: Config, identity: &Identity) -> anyhow::Result<Self> {
+        Self::launch(config, identity, None)
+    }
+
+    /// Like [`Server::start`], with an application that admits clients and handles messages.
+    pub fn start_with(config: Config, identity: &Identity, app: Arc<dyn App>) -> anyhow::Result<Self> {
+        Self::launch(config, identity, Some(app))
+    }
+
+    #[must_use]
+    pub fn handle(&self) -> Handle {
+        Handle(self.events.clone())
+    }
+
+    fn launch(config: Config, identity: &Identity, app: Option<Arc<dyn App>>) -> anyhow::Result<Self> {
         config.validate()?;
         let endpoint = acre2_voice_net::bind(config.bind, Some(server_config(identity)?))
             .with_context(|| format!("binding {}", config.bind))?;
@@ -85,13 +116,14 @@ impl Server {
         info!(addr = %endpoint.local_addr()?, fingerprint = %identity.fingerprint_hex(), "voice server listening");
 
         let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
-        let core = tokio::spawn(Core::new(config, fingerprint).run(events_rx));
-        let accept = tokio::spawn(accept_loop(endpoint.clone(), events_tx));
+        let core = tokio::spawn(Core::new(config, fingerprint, app).run(events_rx));
+        let accept = tokio::spawn(accept_loop(endpoint.clone(), events_tx.clone()));
         Ok(Self {
             endpoint,
             fingerprint,
             core,
             accept,
+            events: events_tx,
         })
     }
 
@@ -157,9 +189,15 @@ fn server_config(identity: &Identity) -> anyhow::Result<quinn::ServerConfig> {
 
 type Reply<T> = oneshot::Sender<Result<T, String>>;
 
+/// How a client identifies itself.
+enum Entry {
+    Token(Token),
+    Login { data: Vec<u8>, binding: [u8; 32] },
+}
+
 enum Event {
     ClientHello {
-        token: Token,
+        entry: Entry,
         conn: Connection,
         out: mpsc::Sender<ServerMsg>,
         routes: Arc<ArcSwap<Routes>>,
@@ -176,6 +214,7 @@ enum Event {
     },
     Authority(u64, AuthorityMsg),
     AuthorityGone(u64),
+    Effects(Vec<Effect>),
 }
 
 // ---- core -----------------------------------------------------------------------------------
@@ -187,7 +226,6 @@ struct PeerConn {
 }
 
 struct AuthorityConn {
-    id: u64,
     conn: Connection,
     out: mpsc::Sender<ServerToAuthorityMsg>,
 }
@@ -199,11 +237,13 @@ struct Core {
     tokens: Tokens,
     peers: HashMap<PeerId, PeerConn>,
     next_peer: u32,
-    authority: Option<AuthorityConn>,
+    /// One, or with an application any number of game servers.
+    authorities: HashMap<u64, AuthorityConn>,
+    app: Option<Arc<dyn App>>,
 }
 
 impl Core {
-    fn new(config: Config, fingerprint: [u8; 32]) -> Self {
+    fn new(config: Config, fingerprint: [u8; 32], app: Option<Arc<dyn App>>) -> Self {
         Self {
             world: World::new(config.limits()),
             tokens: Tokens::new(config.token_ttl),
@@ -211,7 +251,8 @@ impl Core {
             fingerprint,
             peers: HashMap::new(),
             next_peer: 1,
-            authority: None,
+            authorities: HashMap::new(),
+            app,
         }
     }
 
@@ -237,13 +278,13 @@ impl Core {
     fn handle(&mut self, ev: Event) {
         match ev {
             Event::ClientHello {
-                token,
+                entry,
                 conn,
                 out,
                 routes,
                 reply,
             } => {
-                let result = self.client_hello(&token, conn, out, routes);
+                let result = self.client_hello(&entry, conn, out, routes);
                 let _ = reply.send(result);
             }
             Event::Client(peer, msg) => self.client_msg(peer, msg),
@@ -259,14 +300,37 @@ impl Core {
                 let _ = reply.send(result);
             }
             Event::Authority(id, msg) => {
-                if self.authority.as_ref().is_some_and(|a| a.id == id) {
-                    self.authority_msg(msg);
+                if self.authorities.contains_key(&id) {
+                    self.authority_msg(id, msg);
                 }
             }
-            Event::AuthorityGone(id) => {
-                if self.authority.as_ref().is_some_and(|a| a.id == id) {
-                    info!("authority disconnected");
-                    self.authority = None;
+            Event::AuthorityGone(id) => self.drop_authority(id),
+            Event::Effects(effects) => self.apply(effects),
+        }
+    }
+
+    fn apply(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Send { to, data } => {
+                    let out = to
+                        .into_iter()
+                        .map(|peer| (peer, ServerMsg::App { data: data.clone() }))
+                        .collect();
+                    self.dispatch(out);
+                }
+                Effect::SendGame { game, data } => {
+                    self.notify_authority(game, ServerToAuthorityMsg::App { data });
+                }
+                Effect::Kick { peer, reason } => {
+                    if let Some(pc) = self.peers.get(&peer) {
+                        close(&pc.conn, close_code::KICKED, &reason);
+                    }
+                    self.drop_peer(peer);
+                }
+                Effect::Rules { external_id, rules } => {
+                    let out = self.world.set_rules(external_id, rules);
+                    self.dispatch(out);
                 }
             }
         }
@@ -274,15 +338,25 @@ impl Core {
 
     fn client_hello(
         &mut self,
-        token: &Token,
+        entry: &Entry,
         conn: Connection,
         out: mpsc::Sender<ServerMsg>,
         routes: Arc<ArcSwap<Routes>>,
     ) -> Result<(PeerId, ServerMsg), String> {
-        let external_id = self
-            .tokens
-            .redeem(token, Instant::now())
-            .ok_or_else(|| "invalid or expired token".to_string())?;
+        let peer = PeerId(self.next_peer);
+        let external_id = match entry {
+            Entry::Token(token) => self
+                .tokens
+                .redeem(token, Instant::now())
+                .ok_or_else(|| "invalid or expired token".to_string())?,
+            Entry::Login { data, binding } => {
+                if self.peers.len() >= self.config.max_peers {
+                    return Err("server is full".into());
+                }
+                let app = self.app.as_ref().ok_or("this voice server only takes tokens")?;
+                app.login(peer, data, binding, conn.remote_address())?
+            }
+        };
         if let Some(old) = self.world.peer_by_external(&external_id) {
             if let Some(pc) = self.peers.get(&old) {
                 close(
@@ -296,19 +370,21 @@ impl Core {
         if self.peers.len() >= self.config.max_peers {
             return Err("server is full".into());
         }
-        let peer = PeerId(self.next_peer);
         self.next_peer = self.next_peer.wrapping_add(1).max(1);
 
         info!(%peer, %external_id, addr = %conn.remote_address(), "client joined");
         self.peers.insert(peer, PeerConn { conn, out, routes });
         self.world.add_peer(peer, external_id.clone());
-        self.notify_authority(ServerToAuthorityMsg::PeerConnected {
+        self.notify_authorities(&ServerToAuthorityMsg::PeerConnected {
             external_id: external_id.clone(),
             peer_id: peer,
         });
         // The new peer may be in range of transmissions already running.
         let out = self.world.reresolve_all();
         self.dispatch(out);
+        if let Some(app) = self.app.clone() {
+            self.apply(app.joined(peer));
+        }
         Ok((
             peer,
             ServerMsg::Welcome {
@@ -376,6 +452,13 @@ impl Core {
                     None
                 }
             }
+            ClientMsg::Login { .. } => Some("already joined".to_string()),
+            ClientMsg::App { data } => {
+                if let Some(app) = self.app.clone() {
+                    self.apply(app.message(peer, &data));
+                }
+                None
+            }
         };
         if let Some(message) = error {
             debug!(%peer, %message, "client request refused");
@@ -394,14 +477,18 @@ impl Core {
             warn!(addr = %conn.remote_address(), "authority presented a wrong secret");
             return Err("wrong secret".into());
         }
-        if let Some(old) = self.authority.take() {
-            close(
-                &old.conn,
-                close_code::REPLACED,
-                "replaced by a new authority",
-            );
+        if self.app.is_none() {
+            for (_, old) in self.authorities.drain() {
+                close(
+                    &old.conn,
+                    close_code::REPLACED,
+                    "replaced by a new authority",
+                );
+            }
+        } else if self.authorities.len() >= MAX_AUTHORITIES {
+            return Err("too many game servers".into());
         }
-        info!(addr = %conn.remote_address(), "authority connected");
+        info!(addr = %conn.remote_address(), id, "authority connected");
         // Bring the (possibly reconnecting) authority up to date. Queued behind the welcome.
         for peer in self.peers.keys() {
             if let Some(external_id) = self.world.external_id(*peer) {
@@ -411,7 +498,10 @@ impl Core {
                 });
             }
         }
-        self.authority = Some(AuthorityConn { id, conn, out });
+        self.authorities.insert(id, AuthorityConn { conn, out });
+        if let Some(app) = self.app.clone() {
+            self.apply(app.game_joined(id));
+        }
         Ok(ServerToAuthorityMsg::Welcome {
             version: PROTOCOL_VERSION,
             cert_fingerprint: self.fingerprint,
@@ -419,22 +509,31 @@ impl Core {
         })
     }
 
-    fn authority_msg(&mut self, msg: AuthorityMsg) {
+    fn authority_msg(&mut self, id: u64, msg: AuthorityMsg) {
         match msg {
-            AuthorityMsg::Hello { .. } => self.notify_authority(ServerToAuthorityMsg::Error {
-                message: "already authenticated".into(),
-            }),
+            AuthorityMsg::Hello { .. } => self.notify_authority(
+                id,
+                ServerToAuthorityMsg::Error {
+                    message: "already authenticated".into(),
+                },
+            ),
+            AuthorityMsg::App { data } => {
+                if let Some(app) = self.app.clone() {
+                    self.apply(app.game_message(id, &data));
+                }
+            }
             AuthorityMsg::IssueToken {
                 request_id,
                 external_id,
             } => {
                 let token = self.tokens.issue(external_id.clone(), Instant::now());
-                self.notify_authority(ServerToAuthorityMsg::Token {
+                let reply = ServerToAuthorityMsg::Token {
                     request_id,
                     external_id,
                     token,
                     expires_in_secs: self.tokens.ttl().as_secs() as u32,
-                });
+                };
+                self.notify_authority(id, reply);
             }
             AuthorityMsg::World { updates } => self.world.apply_world(updates),
             AuthorityMsg::RemovePlayer { external_id } => {
@@ -455,7 +554,7 @@ impl Core {
                 allowed,
             } => self.world.set_report_position(external_id, allowed),
             AuthorityMsg::Ping { nonce } => {
-                self.notify_authority(ServerToAuthorityMsg::Pong { nonce });
+                self.notify_authority(id, ServerToAuthorityMsg::Pong { nonce });
             }
         }
     }
@@ -470,10 +569,23 @@ impl Core {
         pc.routes.store(Arc::default());
         if let Some(external_id) = external_id {
             info!(%peer, %external_id, "client left");
-            self.notify_authority(ServerToAuthorityMsg::PeerDisconnected {
+            self.notify_authorities(&ServerToAuthorityMsg::PeerDisconnected {
                 external_id,
                 peer_id: peer,
             });
+        }
+        if let Some(app) = self.app.clone() {
+            self.apply(app.left(peer));
+        }
+    }
+
+    fn drop_authority(&mut self, id: u64) {
+        if self.authorities.remove(&id).is_none() {
+            return;
+        }
+        info!(id, "authority disconnected");
+        if let Some(app) = self.app.clone() {
+            self.apply(app.game_left(id));
         }
     }
 
@@ -499,13 +611,19 @@ impl Core {
         }
     }
 
-    fn notify_authority(&mut self, msg: ServerToAuthorityMsg) {
-        if let Some(a) = &self.authority
+    fn notify_authority(&mut self, id: u64, msg: ServerToAuthorityMsg) {
+        if let Some(a) = self.authorities.get(&id)
             && a.out.try_send(msg).is_err()
         {
-            warn!("authority is not reading messages; disconnecting it");
+            warn!(id, "authority is not reading messages; disconnecting it");
             close(&a.conn, close_code::KICKED, "too slow");
-            self.authority = None;
+            self.drop_authority(id);
+        }
+    }
+
+    fn notify_authorities(&mut self, msg: &ServerToAuthorityMsg) {
+        for id in self.authorities.keys().copied().collect::<Vec<_>>() {
+            self.notify_authority(id, msg.clone());
         }
     }
 
@@ -608,9 +726,17 @@ async fn run_client(conn: Connection, events: mpsc::Sender<Event>) {
             return;
         }
     };
-    let token = match hello {
-        ClientMsg::Hello { version, token } if version == PROTOCOL_VERSION => token,
-        ClientMsg::Hello { version, .. } => {
+    let entry = match hello {
+        ClientMsg::Hello { version, token } if version == PROTOCOL_VERSION => Entry::Token(token),
+        ClientMsg::Login { version, data } if version == PROTOCOL_VERSION => {
+            let mut binding = [0u8; 32];
+            if conn.export_keying_material(&mut binding, LOGIN_LABEL, b"").is_err() {
+                close(&conn, close_code::PROTOCOL, "no binding");
+                return;
+            }
+            Entry::Login { data, binding }
+        }
+        ClientMsg::Hello { version, .. } | ClientMsg::Login { version, .. } => {
             let reason =
                 format!("protocol version {version} is not supported (server: {PROTOCOL_VERSION})");
             reject(
@@ -634,7 +760,7 @@ async fn run_client(conn: Connection, events: mpsc::Sender<Event>) {
     let routes: Arc<ArcSwap<Routes>> = Arc::default();
     let (reply_tx, reply_rx) = oneshot::channel();
     let hello = Event::ClientHello {
-        token,
+        entry,
         conn: conn.clone(),
         out: out_tx,
         routes: routes.clone(),

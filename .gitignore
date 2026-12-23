@@ -3,7 +3,10 @@
 /ref/
 /@tfar_voice/
 /tfar_voice_x64.dll
+/TFAR Voice.exe
+/TFAR Voice Server.exe
 *.pbo
 *.bisign
 *.biprivatekey
 __pycache__/
+.hemttprivatekey

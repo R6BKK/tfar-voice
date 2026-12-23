@@ -1,0 +1,43 @@
+[package]
+name = "tfar_voice_app"
+description = "TFAR Voice for players: channels like TeamSpeak's outside a mission, TFAR's radios and voices in it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "tfar-voice"
+path = "src/main.rs"
+
+[dependencies]
+acre2_voice_client = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tfar_voice_ext = { path = "../ext" }
+tfar_voice_link = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[dev-dependencies]
+acre2_voice_codec = { workspace = true }
+acre2_voice_proto = { workspace = true }
+tfar_voice_server = { path = "../server" }
+
+[features]
+bundled-opus = ["tfar_voice_ext/bundled-opus"]
+
+[lints]
+workspace = true

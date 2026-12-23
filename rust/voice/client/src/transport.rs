@@ -116,8 +116,24 @@ pub(crate) async fn resolve(addr: &str) -> Result<SocketAddr, Error> {
     tokio::net::lookup_host(addr)
         .await
         .map_err(|e| Error::Resolve(format!("{addr}: {e}")))?
-        .next()
+        // The Arma server's voice server listens on IPv4, whatever else the name has.
+        .min_by_key(SocketAddr::is_ipv6)
         .ok_or_else(|| Error::Resolve(format!("{addr}: no addresses")))
+}
+
+pub(crate) type Connection = (
+    quinn::Endpoint,
+    quinn::Connection,
+    quinn::SendStream,
+    quinn::RecvStream,
+);
+
+/// The certificate the server showed.
+pub(crate) fn peer_fingerprint(conn: &quinn::Connection) -> Result<[u8; 32], Error> {
+    conn.peer_identity()
+        .and_then(|id| id.downcast::<Vec<CertificateDer<'static>>>().ok())
+        .and_then(|certs| certs.first().map(|c| fingerprint(c)))
+        .ok_or_else(|| Error::Protocol("the server showed no certificate".into()))
 }
 
 /// Opens a QUIC connection and its control stream.
@@ -125,15 +141,7 @@ pub(crate) async fn connect(
     addr: &str,
     pinned: Option<[u8; 32]>,
     alpn: &[u8],
-) -> Result<
-    (
-        quinn::Endpoint,
-        quinn::Connection,
-        quinn::SendStream,
-        quinn::RecvStream,
-    ),
-    Error,
-> {
+) -> Result<Connection, Error> {
     let remote = resolve(addr).await?;
     let local: SocketAddr = if remote.is_ipv6() {
         "[::]:0".parse().expect("valid")

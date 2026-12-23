@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TFAR Voice Server</title>
+<link rel="icon" href="__ICON__">
+<style>
+/*common.css*/
+#log { max-height: 260px; overflow-y: auto; } #log li { padding: 3px 0; }
+#channels .row { gap: 8px; }
+label.field { display: grid; gap: 3px; font-size: 13px; color: var(--soft); }
+label.field input { font-size: 15px; color: var(--ink); }
+#gather { margin-bottom: 10px; }
+.fields { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+details summary { cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1 id="title">TFAR Voice Server</h1><span class="soft grow">Super admin, on the server</span><span id="version" class="soft small"></span></header>
+  <p id="message" role="status"></p>
+
+  <div id="page" hidden>
+    <section>
+      <dl>
+        <div><dt>Voice server</dt><dd id="voice"></dd></div>
+        <div><dt>Players reach it at</dt><dd id="reachable"></dd></div>
+        <div><dt>Connected</dt><dd id="count"></dd></div>
+        <div><dt>Arma servers</dt><dd id="games"></dd></div>
+      </dl>
+    </section>
+
+    <section>
+      <h2>Set up</h2>
+      <div class="rows">
+        <form id="network" class="fields">
+          <label class="field">Public IP or host name<input id="address" size="28"></label>
+          <label class="field">UDP port<input id="port" size="7" inputmode="numeric"></label>
+          <button>Save</button>
+        </form>
+        <p class="soft small">Leave the address empty, and the server finds its public IP by itself. If your IP changes often, a host name is better.</p>
+        <form id="names" class="fields">
+          <label class="field">Name players see<input id="name" size="28" maxlength="40"></label>
+          <button>Save</button>
+        </form>
+        <form id="secret" class="fields">
+          <label class="field">Password<input id="password" size="28" maxlength="100" autocomplete="off"></label>
+          <button>Save</button>
+        </form>
+        <p class="soft small">The password is for players who haven't been on your Arma server yet. Whoever has been there with the mod gets in without it. Leave it empty to let nobody else in.</p>
+      </div>
+    </section>
+
+    <section><h2>Channels</h2><ul id="channels" class="rows"></ul><form id="add" class="row" style="margin-top:12px"><input id="new" maxlength="40" placeholder="New channel" aria-label="New channel"><button>Add</button></form></section>
+
+    <section><h2>Rules</h2><div class="rows" id="rules"></div></section>
+
+    <section>
+      <h2>Players</h2>
+      <div class="row" id="gather"></div>
+      <div class="scroll"><table>
+        <thead><tr><th>Name</th><th>Where</th><th>Side and squad</th><th>Voice</th><th></th></tr></thead>
+        <tbody id="people"></tbody>
+      </table></div>
+      <div id="empty" class="soft">Nobody is here.</div>
+    </section>
+
+    <section><h2>Banned</h2><ul id="bans" class="rows"></ul></section>
+    <section><h2>Admins</h2><ul id="admins" class="rows"></ul><form id="promote" class="row" style="margin-top:12px"><input id="uid" inputmode="numeric" maxlength="17" placeholder="Steam ID (17 digits)" aria-label="Steam ID"><button>Promote</button></form></section>
+
+    <section>
+      <h2>This program</h2>
+      <div class="rows">
+        <label class="row"><span class="name">Start with Windows</span><input type="checkbox" id="autostart"></label>
+        <div class="row"><button type="button" id="restart">Restart the voice server</button><button type="button" id="another">Another voice server on this computer</button></div>
+        <details><summary>An Arma server on another computer</summary><p class="soft small">Save this line there as <code>tfar_voice_link.txt</code> in <code>%LOCALAPPDATA%\Arma 3</code>. Keep it to yourself: whoever has it can let anybody in.</p><p><code id="line"></code></p></details>
+      </div>
+    </section>
+    <section><h2>Activity</h2><ul id="log"></ul></section>
+  </div>
+</main>
+<script>
+/*common.js*/
+const GONE = "The voice server program isn't running. Start it again.";
+const SIDES = { WEST: "BLUFOR", EAST: "OPFOR", GUER: "Independent", CIV: "Civilian", LOGIC: "Zeus / logic" };
+let s = null;
+const gone = () => { $("page").hidden = true; say(GONE, true); };
+
+const channel = (c, i) => {
+  const li = el("li", undefined, "row"), name = el("input");
+  name.value = c.name; name.maxLength = 40; name.setAttribute("aria-label", "Name of the channel");
+  name.onchange = () => { name.blur(); act("channel-name", c.id, name.value); };
+  const up = button("Up", () => act("channel-up", c.id)), remove = button("Remove", () => { if (confirm(`Remove the channel ${c.name}? Whoever is in it goes to ${s.channels.find(x => x.id !== c.id).name}.`)) act("channel-remove", c.id); });
+  up.disabled = i === 0;
+  remove.disabled = s.channels.length === 1;
+  li.append(name, up, remove, el("span", i === 0 ? "New people start here" : "", "soft small"));
+  return li;
+};
+const rules = () => {
+  const out = RULES.map(([action, label, options, value]) => choice(label, options, value(s.rules), v => act(action, v)));
+  const after = el("select");
+  after.append(new Option("Back in their own channel", ""), ...s.channels.map(c => new Option(c.name, c.id)));
+  after.value = s.after ?? "";
+  after.setAttribute("aria-label", "After a mission");
+  after.onchange = () => { after.blur(); act("after", after.value); };
+  const row = el("div", undefined, "row");
+  row.append(el("span", "After a mission, everyone is", "name"), after);
+  out.push(row);
+  const running = s.games.filter(g => g.running);
+  if (running.length) out.push(choice("Dead players hear the living", [["false", "No"], ["true", "Yes"]], running.some(g => g.deadHear), v => act("deadhear", v)));
+  return out;
+};
+const isAdmin = who => s.admins.some(a => a.uid === who);
+const person = p => {
+  const tr = el("tr"), v = p.person, name = el("td", p.name), buttons = el("td"), g = p.game;
+  if (isAdmin(p.who)) name.append(el("span", " (admin)", "soft"));
+  name.append(el("div", v && !v.uid ? "no Steam ID yet" : p.who, "soft small"));
+  const inGame = v ? v.playing && !s.rules.channels_only : true;
+  const where = inGame ? `${g ? g.server : "In the game"}${g && g.state === "dead" ? ", dead" : ""}` : s.channels.find(c => c.id === v.channel)?.name ?? "–";
+  const voice = !v ? ["▲ Not connected", "bad"] : v.muted ? ["✕ Muted", "warn"] : v.mic_off ? ["Microphone off", "soft"] : ["● Connected", "good"];
+  tr.append(name, el("td", where), el("td", g ? `${SIDES[g.side] || "–"} ${g.group}` : "–"), el("td", voice[0], voice[1]), buttons);
+  buttons.append(...powers(p.who, p.name, p.muted, false, Boolean(v), s.channels, act));
+  if (/^\d{17}$/.test(p.who) && !isAdmin(p.who)) buttons.append(button("Promote", () => act("promote", p.who)));
+  return tr;
+};
+const field = (id, value) => { const f = $(id); if (document.activeElement !== f && !f.dataset.edited) f.value = value; };
+
+async function load() {
+  s = JSON.parse(await api("/api/state"));
+  if ($("page").hidden) { $("page").hidden = false; say(""); }
+  $("title").textContent = s.name;
+  $("version").textContent = `TFAR Voice ${s.version}`;
+  $("voice").textContent = s.running ? "● Running" : "▲ Not running";
+  $("voice").className = s.running ? "good" : "bad";
+  if (!s.running && s.error) $("voice").append(el("div", s.error, "soft small"));
+  $("reachable").textContent = s.reachable || "▲ Not known: enter it below";
+  $("reachable").className = s.reachable ? "" : "bad";
+  if (s.reachable && s.by_itself) $("reachable").append(el("div", "found by itself", "soft small"));
+  $("address").placeholder = s.found || "";
+  const here = s.people.filter(p => p.person);
+  $("count").textContent = `${here.length}, ${here.filter(p => p.person.playing).length} of them in a mission`;
+  draw("games", s.games, () => s.games.length ? s.games.map(g => el("div", `${g.connected ? "●" : "▲"} ${g.name}${g.running ? `: ${g.mission || "no mission"}, ${g.briefing ? "briefing" : "in game"}, ${g.players} players` : g.connected ? ": no mission" : ": lost"}`, g.connected ? "" : "bad")) : [el("span", "None connected yet", "soft")]);
+  field("address", s.address); field("port", s.port); field("name", s.name); field("password", s.password);
+  draw("channels", s.channels, () => s.channels.map(channel));
+  draw("rules", [s.rules, s.after, s.channels, s.games.map(g => [g.running, g.deadHear])], rules);
+  draw("gather", s.channels, () => {
+    const to = el("select");
+    to.setAttribute("aria-label", "Channel");
+    to.append(...s.channels.map(c => new Option(c.name, c.id)));
+    return [button("Gather everyone in", () => act("gather", to.value)), to, el("span", "Whoever is in a mission stays there.", "soft small")];
+  });
+  draw("people", [s.people, s.channels, s.admins, s.rules], () => [...s.people].sort((a, b) => a.name.localeCompare(b.name)).map(person));
+  $("empty").hidden = s.people.length > 0;
+  draw("bans", s.bans, () => banList(s.bans, act, true));
+  draw("admins", s.admins, () => s.admins.length ? s.admins.map(a => {
+    const li = el("li", undefined, "row");
+    li.append(el("strong", a.name || a.uid), el("span", a.uid, "soft small grow"), button("Remove", () => { if (confirm(`Remove ${a.name || a.uid} as an admin?`)) act("demote", a.uid); }));
+    return li;
+  }) : [el("li", "Only you. Admins get their own page in their program.", "soft")]);
+  $("autostart").checked = s.autostart;
+  $("line").textContent = s.link || "The voice server isn't running.";
+  draw("log", s.log, () => s.log.length ? s.log.map(l => { const li = el("li"); li.append(el("time", when(l.t)), `${l.who}: ${l.what}`); return li; }) : [el("li", "Nothing yet.", "soft")]);
+}
+
+for (const id of ["address", "port", "name", "password"]) $(id).oninput = e => { e.target.dataset.edited = "1"; };
+const save = (form, fields, ...words) => { $(form).onsubmit = async e => { e.preventDefault(); if (await act(...words, ...fields.map(f => $(f).value.trim()))) { for (const f of fields) { delete $(f).dataset.edited; $(f).blur(); } } }; };
+save("network", ["address", "port"], "network");
+save("names", ["name"], "name");
+save("secret", ["password"], "password");
+$("add").onsubmit = async e => { e.preventDefault(); if (await act("channel-add", $("new").value)) $("new").value = ""; };
+$("promote").onsubmit = async e => { e.preventDefault(); if (await act("promote", $("uid").value)) $("uid").value = ""; };
+$("autostart").onchange = e => act("autostart", e.target.checked);
+$("restart").onclick = () => { if (confirm("Restart the voice server? Everyone's voice drops for a few seconds.")) act("restart"); };
+$("another").onclick = () => { if (confirm("Start another, separate voice server on this computer? It gets its own port, password, channels and page.")) act("another"); };
+keepLoading(load, 1000);
+</script>
+</body>
+</html>

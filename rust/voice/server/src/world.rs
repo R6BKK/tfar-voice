@@ -149,7 +149,8 @@ impl World {
     // ---- client requests -------------------------------------------------------------------
 
     /// Starts or replaces a transmission. Channel targets the speaker may not transmit on are
-    /// dropped and reported in the error, but the rest of the transmission still starts.
+    /// reported in the error and reach nobody until the rules allow them, but the rest of the
+    /// transmission still starts.
     pub fn start_transmission(
         &mut self,
         speaker: PeerId,
@@ -198,11 +199,10 @@ impl World {
             .filter(|t| match t {
                 Target::Spatial { range } => range.is_finite() && *range > 0.0,
                 Target::Channel(key) => {
-                    let ok = rules::allowed(player_rules, &self.global_rules, key, Access::Tx);
-                    if !ok {
+                    if !rules::allowed(player_rules, &self.global_rules, key, Access::Tx) {
                         denied.push(key.to_string());
                     }
-                    ok
+                    true
                 }
             })
             .collect();

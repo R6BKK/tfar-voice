@@ -22,24 +22,20 @@ pub fn env_var(suffix: &str) -> Option<(String, String)> {
     std::env::var(&name).ok().map(|v| (name, v))
 }
 
-/// Logs to tfar_voice.log next to the Arma profile (%LOCALAPPDATA%\Arma 3), or the working
-/// directory. TFAR_VOICE_LOG sets the filter (default info).
+/// Where Arma keeps its logs (%LOCALAPPDATA%\Arma 3), or the working directory.
+#[must_use]
+pub fn folder() -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|d| std::path::PathBuf::from(d).join("Arma 3"))
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// The DLL's log, next to Arma's. TFAR_VOICE_LOG sets the filter (default info).
 pub fn init_logging() {
-    // A server and a client on one machine must not share (and truncate) one log.
-    let name = match std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
-    {
-        Some(s) if s.contains("server") => "tfar_voice_server.log",
-        _ => "tfar_voice.log",
-    };
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
-        let dir = std::env::var_os("LOCALAPPDATA")
-            .map(|d| std::path::PathBuf::from(d).join("Arma 3"))
-            .filter(|d| d.is_dir())
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let Ok(file) = std::fs::File::create(dir.join(name)) else {
+        let Ok(file) = std::fs::File::create(folder().join("tfar_voice_server.log")) else {
             return;
         };
         let filter = env_var("LOG")

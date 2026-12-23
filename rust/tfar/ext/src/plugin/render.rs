@@ -4,11 +4,12 @@ use std::collections::HashMap;
 
 use acre2_voice_client::audio::{Renderer, StereoFrame, StreamInfo};
 use acre2_voice_codec::FrameKind;
+use acre2_voice_proto::MatchedTarget;
 
 use super::playback::{CANT_SPEAK_GAIN, SPEAKER_GAIN};
 use super::state::{ClientData, ListedInfo, Receiving, Sending, State, UNDERWATER_LEVEL};
 use super::types::{StereoMode, Subtype, Vec3Ext};
-use super::{TxMeta, my_peer, sounds, state};
+use super::{Place, TxMeta, my_peer, sounds, state};
 use crate::dsp::SAMPLE_RATE;
 use crate::dsp::buffer::{StereoBuf, process_compressor, process_filter_stereo, process_radio_effect};
 use crate::dsp::effects::{Compressor, Itd, RadioEffect, SimpleRadioEffect, UnderWaterRadioEffect};
@@ -324,10 +325,18 @@ impl Renderer for TfarRenderer {
     fn render(&mut self, info: &StreamInfo, _kind: FrameKind, mono: &mut [f32], out: &mut StereoFrame) {
         let st = state();
         let from_mic = my_peer() == Some(info.speaker);
-        if !st.in_game {
-            // Outside a mission (lobby, briefing) everyone is heard plainly, as with TeamSpeak.
-            if !from_mic {
-                out.add_mono(mono, 0.7, 0.7);
+        // Outside a mission, everyone we hear sounds the same.
+        let plain = match st.place() {
+            Place::Mission => None,
+            Place::Briefing => Some(st.briefing_hears(&info.speaker_external_id)),
+            Place::Channel => Some(
+                info.matched.iter().any(|m| matches!(m, MatchedTarget::Channel(c) if Some(c.as_str()) == st.channel.as_deref())),
+            ),
+        };
+        if let Some(heard) = plain {
+            if heard && !from_mic {
+                let gain = 0.7 * st.channel_volume;
+                out.add_mono(mono, gain, gain);
             }
             return;
         }

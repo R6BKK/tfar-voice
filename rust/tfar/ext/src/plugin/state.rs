@@ -1,7 +1,7 @@
 //! What the plugin knows about the game and the other players (clientData, gameData,
 //! AntennaManager) and who hears whom over which radio (clientData::isOverRadio).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use acre2_voice_proto::PeerId;
@@ -12,6 +12,8 @@ use super::types::{
 
 pub const INVALID_DATA_FRAME: i32 = i32::MAX;
 pub const MILLIS_TO_EXPIRE: Duration = Duration::from_millis(4000);
+/// The briefing list is resent every second; an older one means we left the briefing.
+pub const BRIEFING_EXPIRE: Duration = Duration::from_secs(5);
 pub const DD_MIN_DISTANCE: f32 = 70.0;
 pub const DD_MAX_DISTANCE: f32 = 300.0;
 pub const UNDERWATER_LEVEL: f32 = -1.1;
@@ -232,6 +234,17 @@ pub struct PendingRelease {
     pub deadline: Instant,
 }
 
+/// What decides whom we hear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// The voice server's channel we are in.
+    Channel,
+    /// The list the game sends.
+    Briefing,
+    /// TFAR.
+    Mission,
+}
+
 #[derive(Debug)]
 pub struct State {
     pub settings: Settings,
@@ -260,6 +273,19 @@ pub struct State {
     pub last_pressed_broadcast: String,
     /// Voice forced on by a held (or delayed-released) tangent.
     pub voice_forced: bool,
+    /// Steam IDs we hear in the briefing, and when the game sent them.
+    pub briefing: Option<(HashSet<String>, Instant)>,
+    /// Steam IDs of the others on our Arma server.
+    pub uids: HashMap<PeerId, String>,
+    /// The Arma server we play on, as the voice server numbers them.
+    pub game: u64,
+    /// The channel we are in, by the voice server's name for it.
+    pub channel: Option<String>,
+    pub channel_volume: f32,
+    /// An admin keeps everyone in the channels, whatever the game does.
+    pub channels_only: bool,
+    /// The last mission was over, not just interrupted.
+    pub mission_ended: bool,
 }
 
 impl Default for State {
@@ -289,6 +315,13 @@ impl Default for State {
             pending_release: None,
             last_pressed_broadcast: String::new(),
             voice_forced: false,
+            briefing: None,
+            uids: HashMap::new(),
+            game: 0,
+            channel: None,
+            channel_volume: 1.0,
+            channels_only: false,
+            mission_ended: false,
         }
     }
 }
@@ -299,6 +332,35 @@ pub fn data_frames_adjacent(a: i32, b: i32) -> bool {
 }
 
 impl State {
+    #[must_use]
+    pub fn place(&self) -> Place {
+        if self.channels_only {
+            Place::Channel
+        } else if self.in_game {
+            Place::Mission
+        } else if self.briefing_list().is_some() {
+            Place::Briefing
+        } else {
+            Place::Channel
+        }
+    }
+
+    /// In a briefing or mission, wherever our voice goes.
+    #[must_use]
+    pub fn playing(&self) -> bool {
+        self.in_game || self.briefing_list().is_some()
+    }
+
+    #[must_use]
+    pub fn briefing_list(&self) -> Option<&HashSet<String>> {
+        self.briefing.as_ref().filter(|(_, sent)| sent.elapsed() < BRIEFING_EXPIRE).map(|(uids, _)| uids)
+    }
+
+    #[must_use]
+    pub fn briefing_hears(&self, uid: &str) -> bool {
+        self.briefing_list().is_some_and(|uids| uids.contains(uid))
+    }
+
     pub fn me(&self) -> Option<&ClientData> {
         if self.my_nick.is_empty() {
             return None;

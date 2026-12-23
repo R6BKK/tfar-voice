@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 quinn = { workspace = true }
+socket2 = "0.6"
 tokio = { workspace = true }
 tracing = { workspace = true }
 

@@ -28,7 +28,9 @@ async fn broadcast_and_voice_relay() {
     let ta = auth.issue_token("A".to_string()).await.unwrap().token;
     let tb = auth.issue_token("B".to_string()).await.unwrap().token;
     let (a, mut _arx) = Client::connect(&addr, identity.fingerprint(), ta).await.unwrap();
-    let (b, mut brx) = Client::connect(&addr, identity.fingerprint(), tb).await.unwrap();
+    // By a name that has an IPv6 address as well, while the server listens on IPv4.
+    let by_name = addr.replace("127.0.0.1", "localhost");
+    let (b, mut brx) = Client::connect(&by_name, identity.fingerprint(), tb).await.unwrap();
     let key = ChannelKey::new("tfar").unwrap();
     a.set_subscriptions(vec![key.clone()]).unwrap();
     b.set_subscriptions(vec![key.clone()]).unwrap();

@@ -34,6 +34,8 @@ pub use device::{AudioDevice, DeviceCallback, DeviceEvent, DeviceList, list_devi
 pub use loopback::{Loopback, Looped};
 pub use mixer::{Mixer, PassthroughRenderer, ReceiveTotals, Renderer, StereoFrame, StreamInfo};
 #[cfg(feature = "devices")]
+pub mod fake;
+#[cfg(feature = "devices")]
 pub use monitor::MicMonitor;
 pub use resample::{Resampler, downmix};
 #[cfg(feature = "devices")]

@@ -51,6 +51,10 @@ pub enum AuthorityEvent {
     Error {
         message: String,
     },
+    /// An opaque message from the server's application.
+    App {
+        data: Vec<u8>,
+    },
     /// The connection is gone; no further events follow.
     Closed {
         reason: String,
@@ -243,6 +247,11 @@ impl Authority {
         })
     }
 
+    /// Sends an opaque message to the server's application.
+    pub fn app(&self, data: Vec<u8>) -> Result<(), Error> {
+        self.send(AuthorityMsg::App { data })
+    }
+
     pub fn close(&self) {
         self.conn.close(0u32.into(), b"bye");
     }
@@ -307,6 +316,7 @@ async fn read_loop(
                 peer_id,
             },
             ServerToAuthorityMsg::Error { message } => AuthorityEvent::Error { message },
+            ServerToAuthorityMsg::App { data } => AuthorityEvent::App { data },
             ServerToAuthorityMsg::Welcome { .. } | ServerToAuthorityMsg::Rejected { .. } => {
                 continue;
             }

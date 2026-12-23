@@ -93,8 +93,8 @@ fn find(wanted: Option<&str>, input: bool) -> Option<cpal::Device> {
 /// Something went wrong with a device. The other direction keeps working.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceEvent {
-    InputOpened { name: String, sample_rate: u32 },
-    OutputOpened { name: String, sample_rate: u32 },
+    InputOpened { id: String, name: String, sample_rate: u32 },
+    OutputOpened { id: String, name: String, sample_rate: u32 },
     InputError(String),
     OutputError(String),
 }
@@ -142,6 +142,9 @@ impl Devices {
         let thread = std::thread::Builder::new()
             .name("acre2-voice-devices".into())
             .spawn(move || {
+                if super::fake::wanted(input.as_deref(), output.as_deref()) {
+                    return super::fake::run(&setup_tx, &cmd_rx, &events);
+                }
                 let (cap_prod, cap_cons) = RingBuffer::<f32>::new(CAPTURE_RING);
                 let input_stream = open_input(input.as_deref(), cap_prod, &events);
                 let output_device = find(output.as_deref(), false);
@@ -209,6 +212,14 @@ impl Drop for Devices {
     }
 }
 
+/// Whether audio goes on in spite of the error.
+fn harmless(e: &cpal::Error) -> bool {
+    matches!(
+        e.kind(),
+        cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged
+    )
+}
+
 fn open_input(
     name: Option<&str>,
     ring: Producer<f32>,
@@ -239,6 +250,7 @@ fn open_input(
             let name = device_name(&device).unwrap_or_default();
             debug!(%name, rate = config.sample_rate, channels = config.channels, "microphone opened");
             events(DeviceEvent::InputOpened {
+                id: device.id().map(|i| i.to_string()).unwrap_or_default(),
                 name,
                 sample_rate: config.sample_rate,
             });
@@ -280,7 +292,9 @@ where
                 let (_, _) = ring.push_partial_slice(&at_48k);
             },
             move |e| {
-                events(DeviceEvent::InputError(e.to_string()));
+                if !harmless(&e) {
+                    events(DeviceEvent::InputError(e.to_string()));
+                }
             },
             None,
         )
@@ -314,6 +328,7 @@ fn open_output(
             let name = device_name(device).unwrap_or_default();
             debug!(%name, rate = config.sample_rate, channels = config.channels, "speakers opened");
             events(DeviceEvent::OutputOpened {
+                id: device.id().map(|i| i.to_string()).unwrap_or_default(),
                 name,
                 sample_rate: config.sample_rate,
             });
@@ -353,7 +368,9 @@ where
                 }
             },
             move |e| {
-                events(DeviceEvent::OutputError(e.to_string()));
+                if !harmless(&e) {
+                    events(DeviceEvent::OutputError(e.to_string()));
+                }
             },
             None,
         )

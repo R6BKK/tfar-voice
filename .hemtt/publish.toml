@@ -1,4 +1,5 @@
 # Steam Workshop metadata for `hemtt publish` (Steam must be running and logged in).
+# This version has no Workshop page: publishing creates a new one.
 
 title = "TFAR Voice - TFAR without TeamSpeak"
 description = "workshop/description.md"
@@ -7,5 +8,5 @@ language = "english"
 visibility = "public"
 tags = ["Mod", "Sound", "Mechanics", "Multiplayer", "Server"]
 preview = "workshop/preview.png"
-# None: VTG Core already ships CBA A3 and TFAR, a Workshop dependency would load a second copy.
+# Workshop ids of required mods.
 required_items = []

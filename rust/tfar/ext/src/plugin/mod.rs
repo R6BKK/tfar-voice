@@ -19,7 +19,7 @@ pub struct Plugin {
     pub my_peer: AtomicU32,
 }
 
-pub use state::State;
+pub use state::{Place, State};
 
 pub static PLUGIN: LazyLock<Plugin> = LazyLock::new(|| Plugin {
     state: Mutex::new(State::default()),
@@ -91,4 +91,6 @@ pub enum Action {
     ForceVoice(bool),
     /// Our nickname or voice volume changed: re-announce the voice transmission metadata.
     Identity { nick: String, volume: i32 },
+    /// The frequency our voice goes out on while a tangent is held.
+    Radio(Option<String>),
 }

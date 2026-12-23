@@ -1,8 +1,8 @@
 //! Player connection to a voice server.
 
 use acre2_voice_proto::{
-    ALPN_CLIENT, ChannelKey, ClientMsg, ExternalId, ExtraPosition, PROTOCOL_VERSION, PeerId,
-    ServerMsg, Target, Token, TxId,
+    ALPN_CLIENT, ChannelKey, ClientMsg, ExternalId, ExtraPosition, LOGIN_LABEL, PROTOCOL_VERSION,
+    PeerId, ServerMsg, Target, Token, TxId,
     datagram::{ClientVoice, ServerVoice},
     frame,
 };
@@ -35,6 +35,16 @@ pub struct Client {
     out: mpsc::Sender<ClientMsg>,
     peer_id: PeerId,
     external_id: ExternalId,
+    fingerprint: [u8; 32],
+}
+
+/// What a login can be bound to.
+#[derive(Debug, Clone, Copy)]
+pub struct LoginContext {
+    /// A secret only this connection's two ends know.
+    pub binding: [u8; 32],
+    /// The server's certificate.
+    pub fingerprint: [u8; 32],
 }
 
 impl Client {
@@ -44,16 +54,47 @@ impl Client {
         fingerprint: [u8; 32],
         token: Token,
     ) -> Result<(Self, mpsc::Receiver<ClientEvent>), Error> {
-        let (endpoint, conn, mut send, mut recv) =
-            transport::connect(addr, Some(fingerprint), ALPN_CLIENT).await?;
-        frame::write(
-            &mut send,
-            &ClientMsg::Hello {
-                version: PROTOCOL_VERSION,
-                token,
-            },
-        )
-        .await?;
+        let connection = transport::connect(addr, Some(fingerprint), ALPN_CLIENT).await?;
+        let hello = ClientMsg::Hello {
+            version: PROTOCOL_VERSION,
+            token,
+        };
+        Self::join(connection, hello, fingerprint).await
+    }
+
+    /// Connects and joins with a login the server's application checks. `fingerprint` is the
+    /// server's certificate if it is known already; otherwise see [`Client::fingerprint`].
+    pub async fn login(
+        addr: &str,
+        fingerprint: Option<[u8; 32]>,
+        login: impl FnOnce(LoginContext) -> Vec<u8>,
+    ) -> Result<(Self, mpsc::Receiver<ClientEvent>), Error> {
+        let connection = transport::connect(addr, None, ALPN_CLIENT).await?;
+        let conn = &connection.1;
+        let actual = transport::peer_fingerprint(conn)?;
+        if fingerprint.is_some_and(|known| known != actual) {
+            conn.close(0u32.into(), b"wrong certificate");
+            return Err(Error::OtherServer);
+        }
+        let mut binding = [0u8; 32];
+        conn.export_keying_material(&mut binding, LOGIN_LABEL, b"")
+            .map_err(|_| Error::Protocol("no binding".into()))?;
+        let login = ClientMsg::Login {
+            version: PROTOCOL_VERSION,
+            data: login(LoginContext {
+                binding,
+                fingerprint: actual,
+            }),
+        };
+        Self::join(connection, login, actual).await
+    }
+
+    async fn join(
+        (endpoint, conn, mut send, mut recv): transport::Connection,
+        hello: ClientMsg,
+        fingerprint: [u8; 32],
+    ) -> Result<(Self, mpsc::Receiver<ClientEvent>), Error> {
+        frame::write(&mut send, &hello).await?;
         let reply = tokio::time::timeout(HANDSHAKE_TIMEOUT, frame::read::<ServerMsg, _>(&mut recv))
             .await
             .map_err(|_| Error::Timeout)??;
@@ -121,9 +162,16 @@ impl Client {
                 out: out_tx,
                 peer_id,
                 external_id,
+                fingerprint,
             },
             events_rx,
         ))
+    }
+
+    /// The server's certificate, to recognise it next time.
+    #[must_use]
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
     }
 
     #[must_use]
@@ -164,6 +212,11 @@ impl Client {
     /// Sends an opaque message to every other connected client.
     pub fn broadcast(&self, data: Vec<u8>) -> Result<(), Error> {
         self.send(ClientMsg::Broadcast { data })
+    }
+
+    /// Sends an opaque message to the server's application.
+    pub fn app(&self, data: Vec<u8>) -> Result<(), Error> {
+        self.send(ClientMsg::App { data })
     }
 
     pub fn set_subscriptions(&self, channels: Vec<ChannelKey>) -> Result<(), Error> {

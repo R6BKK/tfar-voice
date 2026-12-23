@@ -1,15 +1,21 @@
-//! tfar_voice_x64.dll: voice for Task Force Arrowhead Radio without TeamSpeak.
+//! TFAR's voice, twice:
 //!
-//! - "tfar_voice" callExtension "<TFAR plugin command>" (RVExtension): the protocol TFAR's SQF
-//!   speaks to task_force_radio_pipe, answered by a port of the TeamSpeak plugin.
-//! - "tfar_voice" callExtension ["group:command", [args]] (RVExtensionArgs): voice connection,
-//!   microphone settings, and on the server the hosted voice server.
+//! - as `tfar_voice_x64.dll` on the Arma server, which connects it to the voice server program
+//!   (`game`);
+//! - as a library for the player's program: the port of TFAR's TeamSpeak plugin and the voice
+//!   connection (feature `client`).
 
 pub mod args;
 pub mod callback;
+#[cfg(feature = "client")]
+mod devices;
+#[cfg(feature = "client")]
 pub mod dsp;
-pub mod host;
+pub mod game;
+#[cfg(feature = "client")]
 pub mod plugin;
+#[cfg(feature = "client")]
+pub mod routing;
 pub mod runtime;
 #[cfg(feature = "client")]
 pub mod voice;
@@ -45,21 +51,17 @@ fn cstr(p: *const c_char) -> String {
     unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
 }
 
-/// A TFAR plugin command (task_force_radio_pipe protocol).
+/// What TFAR says to its TeamSpeak plugin (task_force_radio_pipe protocol).
+#[cfg(feature = "client")]
 #[must_use]
 pub fn pipe_call(input: &str) -> String {
     let (answer, actions) = plugin::commands::call(input);
-    #[cfg(feature = "client")]
-    {
-        voice::start_ticker();
-        voice::apply(actions);
-    }
-    #[cfg(not(feature = "client"))]
-    drop(actions);
+    voice::start_ticker();
+    voice::apply(actions);
     answer
 }
 
-/// A typed command. Ok -> (answer, 0), Err -> (message, 1).
+/// A command from the Arma server's scripts. Ok -> (answer, 0), Err -> (message, 1).
 pub fn command(function: &str, a: &Args) -> Result<String, String> {
     match function {
         "version" => Ok(VERSION.into()),
@@ -68,39 +70,7 @@ pub fn command(function: &str, a: &Args) -> Result<String, String> {
             tracing::info!(version = VERSION, "TFAR voice extension initialised");
             Ok(VERSION.into())
         }
-        "server:start" => host::start(a.f32(0)? as u16, a.str(1)?),
-        "server:stop" => Ok(host::stop()),
-        "authority:token" => host::token(a.str(0)?),
-        "authority:remove" => host::remove(a.str(0)?),
-        "authority:status" => Ok(host::status()),
-        #[cfg(feature = "client")]
-        c => client_command(c, a),
-        #[cfg(not(feature = "client"))]
-        c => Err(format!("unknown command {c}")),
-    }
-}
-
-#[cfg(feature = "client")]
-fn client_command(function: &str, a: &Args) -> Result<String, String> {
-    match function {
-        "voice:connect" => voice::connect(a.str(0)?, a.str(1)?, a.str(2)?),
-        "voice:disconnect" => Ok(voice::disconnect()),
-        "voice:status" => Ok(voice::status()),
-        "voice:stats" => Ok(voice::stats()),
-        "vox:settings" => voice::vox_settings(a.str(0)?, a.f32(1)?, a.f32(2)?),
-        "vox:ptt" => Ok(voice::vox_ptt(a.bool(0)?)),
-        "vox:mute" => Ok(voice::vox_mute(a.bool(0)?)),
-        "vox:noise" => Ok(voice::vox_noise(a.bool(0)?, a.bool(1)?)),
-        "vox:quality" => voice::vox_quality(a.f32(0)? as u8),
-        "vox:agc" => Ok(voice::vox_agc(a.bool(0)?, a.f32(1)?, a.f32(2)?)),
-        "audio:devices" => Ok(voice::audio_devices()),
-        "audio:select" => Ok(voice::audio_select(a.str(0)?, a.str(1)?)),
-        "audio:level" => Ok(voice::audio_level()),
-        "audio:monitor" => Ok(voice::audio_monitor(a.bool(0)?)),
-        "plugin:ingame" => {
-            let st = plugin::state();
-            Ok(format!("[{},{},{}]", st.in_game, st.alive, callback::q(&st.my_nick)))
-        }
+        f if f.starts_with("link:") => game::command(f, a),
         c => Err(format!("unknown command {c}")),
     }
 }
@@ -115,13 +85,8 @@ pub unsafe extern "system" fn RVExtensionVersion(output: *mut c_char, output_siz
 /// # Safety
 /// Called by Arma with a valid output buffer and input string.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn RVExtension(output: *mut c_char, output_size: c_int, function: *const c_char) {
-    let input = cstr(function);
-    let answer = std::panic::catch_unwind(AssertUnwindSafe(|| pipe_call(&input))).unwrap_or_else(|_| {
-        tracing::error!(%input, "panic in plugin command");
-        "FAIL".into()
-    });
-    write_out(output, output_size, &answer);
+pub unsafe extern "system" fn RVExtension(output: *mut c_char, output_size: c_int, _function: *const c_char) {
+    write_out(output, output_size, VERSION);
 }
 
 /// # Safety

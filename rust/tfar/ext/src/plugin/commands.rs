@@ -89,8 +89,31 @@ pub fn call(input: &str) -> (String, Vec<Action>) {
     (answer, actions)
 }
 
+/// Who we hear until the mission starts. The name is needed because the microphone isn't sent
+/// without one, and TFAR only gives it in the mission.
+pub fn briefing(name: &str, uids: impl IntoIterator<Item = String>) -> Vec<Action> {
+    let mut st = state();
+    st.briefing = Some((uids.into_iter().collect(), Instant::now()));
+    let old = st.my_nick.clone();
+    st.set_my_nick(&convert_nickname(name));
+    if st.my_nick == old {
+        return Vec::new();
+    }
+    vec![
+        Action::Identity {
+            nick: st.my_nick.clone(),
+            volume: st.my_voice_volume,
+        },
+        Action::Broadcast(Broadcast::Presence {
+            nick: st.my_nick.clone(),
+            volume: st.my_voice_volume,
+        }),
+    ]
+}
+
 fn game_connected(st: &mut State) {
     st.in_game = true;
+    st.mission_ended = false;
     st.current_data_frame = 0;
     sounds().play("on");
     tracing::info!("game connected");
@@ -103,6 +126,7 @@ pub fn game_disconnected(st: &mut State, mission_end: bool, actions: &mut Vec<Ac
     }
     release_current_transmission(st, actions);
     st.in_game = false;
+    st.mission_ended = mission_end;
     st.alive = false;
     st.current_data_frame = INVALID_DATA_FRAME;
     st.needs_refresh = true;
@@ -326,6 +350,7 @@ fn process_tangent(st: &mut State, t: &[&str], cmd: &str, actions: &mut Vec<Acti
         }
         send_pending_release(st, false, actions);
     }
+    actions.push(Action::Radio(Some(t[2].to_string())));
     if !st.voice_forced {
         st.voice_forced = true;
         actions.push(Action::ForceVoice(true));
@@ -343,6 +368,7 @@ fn send_pending_release(st: &mut State, restore_vad: bool, actions: &mut Vec<Act
         st.voice_forced = false;
         actions.push(Action::ForceVoice(false));
     }
+    actions.push(Action::Radio(None));
     actions.push(Action::Broadcast(Broadcast::Tangent(release.broadcast)));
 }
 
@@ -358,6 +384,7 @@ fn release_current_transmission(st: &mut State, actions: &mut Vec<Action>) {
             let released = format!("{}\tRELEASED\t{}\t{}\t{}", p[0], p[2], p[3], p[4]);
             let b = tangent_broadcast(&released, me);
             actions.push(Action::Broadcast(Broadcast::Tangent(b)));
+            actions.push(Action::Radio(None));
             play_tangent_sound(st, &p[2], &p[4], false);
         }
     }
@@ -554,6 +581,7 @@ pub fn local_talk(talking: bool) {
 /// A peer left the voice server.
 pub fn peer_gone(peer: acre2_voice_proto::PeerId) {
     let mut st = state();
+    st.uids.remove(&peer);
     if let Some(nick) = st.peers.remove(&peer)
         && let Some(c) = st.clients.get_mut(&nick)
     {

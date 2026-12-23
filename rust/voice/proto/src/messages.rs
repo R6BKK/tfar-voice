@@ -40,6 +40,16 @@ pub enum ClientMsg {
     Broadcast {
         data: Vec<u8>,
     },
+    /// The first message instead of `Hello`, for a client without a token. The server's
+    /// application checks `data`.
+    Login {
+        version: u16,
+        data: Vec<u8>,
+    },
+    /// An opaque message for the server's application.
+    App {
+        data: Vec<u8>,
+    },
 }
 
 /// Server → client, on the control stream.
@@ -81,6 +91,10 @@ pub enum ServerMsg {
         speaker_external_id: ExternalId,
         data: Vec<u8>,
     },
+    /// An opaque message from the server's application.
+    App {
+        data: Vec<u8>,
+    },
 }
 
 /// Authority → server, on the authority control stream.
@@ -117,6 +131,10 @@ pub enum AuthorityMsg {
     },
     Ping {
         nonce: u64,
+    },
+    /// An opaque message for the server's application.
+    App {
+        data: Vec<u8>,
     },
 }
 
@@ -162,6 +180,10 @@ pub enum ServerToAuthorityMsg {
     },
     Error {
         message: String,
+    },
+    /// An opaque message from the server's application.
+    App {
+        data: Vec<u8>,
     },
 }
 

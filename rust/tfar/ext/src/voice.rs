@@ -1,49 +1,95 @@
-//! Player side: the voice connection, the microphone, and wiring the plugin port to it.
-//!
-//! Callbacks: connected [peerId], connect_failed [reason], disconnected [reason].
+//! Player side: the voice connection, the microphone, and wiring the plugin port to it. The
+//! connection stays the same in the channels, in a briefing and in a mission.
 
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::collections::BTreeSet;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use acre2_voice_client::audio::{
-    ActivationConfig, ActivationMode, AgcConfig, MicMonitor, NoiseConfig, Outgoing, SessionConfig,
-    SessionEvent, VoiceSession, list_devices, DIRECT_TX,
+    ActivationConfig, AgcConfig, DIRECT_TX, DeviceList, MicMonitor, NoiseConfig, Outgoing, SessionConfig, SessionEvent,
+    VoiceSession, list_devices,
 };
-use acre2_voice_client::{Client, parse_fingerprint};
+use acre2_voice_client::{Client, ConnectionStats, Error, LoginContext};
 use acre2_voice_codec::VoiceQuality;
-use acre2_voice_proto::{ChannelKey, ServerMsg, Target, Token};
+use acre2_voice_proto::{ChannelKey, PeerId, ServerMsg};
+use tfar_voice_link::{ToServer, channel_key, encode};
 
-use crate::callback::{emit, q};
-use crate::plugin::{self, Action, Broadcast, TxMeta, commands};
-use crate::runtime;
+use crate::plugin::{self, Action, Broadcast, Place, TxMeta, commands};
+use crate::{devices, routing, runtime};
 
-/// Everyone receives everyone's voice, as in a TeamSpeak channel; each player's renderer decides
-/// what is audible.
-const CHANNEL: &str = "tfar";
+/// TFAR's normal voice, for the channels.
+const CHANNEL_VOLUME: i32 = 20;
 
-#[derive(Debug)]
-struct Wanted {
-    activation: ActivationConfig,
-    noise: NoiseConfig,
-    quality: VoiceQuality,
-    agc: AgcConfig,
-    input: Option<String>,
-    output: Option<String>,
-    ptt: bool,
-    forced: bool,
-    muted: bool,
-    identity: Option<(String, i32)>,
+/// Whoever uses this module. Called from its threads: don't block for long.
+pub trait Listener: Send + Sync + 'static {
+    fn connected(&self, server: [u8; 32]);
+    fn failed(&self, error: Error);
+    fn closed(&self, reason: String);
+    /// From the voice server's application.
+    fn message(&self, data: Vec<u8>);
+    /// Someone started or stopped talking to us; None: we did.
+    fn talking(&self, who: Option<u32>, on: bool);
+    /// We went into a briefing or mission, or came back from it (`ended`: it is over).
+    fn playing(&self, on: bool, ended: bool);
+}
+
+static LISTENER: OnceLock<Box<dyn Listener>> = OnceLock::new();
+
+/// Once, before anything else.
+pub fn set_listener(listener: Box<dyn Listener>) {
+    let _ = LISTENER.set(listener);
+}
+
+fn report(f: impl FnOnce(&dyn Listener)) {
+    if let Some(l) = LISTENER.get() {
+        f(l.as_ref());
+    }
+}
+
+/// Settings of the microphone and the headphones.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Audio {
+    pub activation: ActivationConfig,
+    pub noise: NoiseConfig,
+    pub agc: AgcConfig,
+    /// None: whatever Windows uses.
+    pub input: Option<String>,
+    pub output: Option<String>,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            activation: ActivationConfig::default(),
+            noise: NoiseConfig::ON,
+            agc: AgcConfig::default(),
+            input: None,
+            output: None,
+        }
+    }
 }
 
 struct State {
     session: Option<Arc<VoiceSession>>,
     connecting: bool,
     generation: u64,
-    wanted: Wanted,
-    address: String,
-    last_error: String,
+    audio: Audio,
+    quality: VoiceQuality,
+    /// The push-to-talk key is held.
+    ptt: bool,
+    /// TFAR holds the microphone open for a radio.
+    forced: bool,
+    muted: bool,
+    /// Our name in the channels.
+    name: String,
+    /// Our name and voice volume in the game.
+    identity: Option<(String, i32)>,
+    radio: Option<String>,
     monitor: Option<MicMonitor>,
-    last_stats: Option<(Instant, acre2_voice_client::ConnectionStats)>,
+    last_stats: Option<(Instant, ConnectionStats)>,
+    /// What we are subscribed to on the voice server.
+    channels: BTreeSet<String>,
+    devices: devices::Watch,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
@@ -51,147 +97,199 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
         session: None,
         connecting: false,
         generation: 0,
-        wanted: Wanted {
-            activation: ActivationConfig::default(),
-            noise: NoiseConfig::ON,
-            quality: VoiceQuality::default(),
-            agc: AgcConfig::default(),
-            input: None,
-            output: None,
-            ptt: false,
-            forced: false,
-            muted: false,
-            identity: None,
-        },
-        address: String::new(),
-        last_error: String::new(),
+        audio: Audio::default(),
+        quality: VoiceQuality::default(),
+        ptt: false,
+        forced: false,
+        muted: false,
+        name: String::new(),
+        identity: None,
+        radio: None,
         monitor: None,
         last_stats: None,
+        channels: BTreeSet::new(),
+        devices: devices::Watch::default(),
     })
 });
 
+/// Lock order: this one before the plugin's.
 fn st() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn direct_outgoing(identity: &(String, i32)) -> Outgoing {
-    Outgoing {
-        targets: vec![Target::Channel(ChannelKey::new(CHANNEL).expect("valid key"))],
-        metadata: TxMeta {
-            nick: identity.0.clone(),
-            volume: identity.1,
-        }
-        .encode(),
-    }
-}
-
 impl State {
-    fn apply(&self) {
+    /// Who our voice goes to and what comes with it.
+    fn set_direct(&self) {
+        let Some(s) = &self.session else { return };
+        let p = plugin::state();
+        let who = match p.place() {
+            Place::Channel => Some((self.name.clone(), CHANNEL_VOLUME)),
+            Place::Briefing | Place::Mission => self.identity.clone(),
+        };
+        let targets = routing::targets(&p, s.client().external_id(), self.radio.as_deref());
+        drop(p);
+        let direct = who.filter(|_| !targets.is_empty());
+        let direct = direct.map(|(nick, volume)| Outgoing { targets, metadata: TxMeta { nick, volume }.encode() });
+        s.transmitter().set_direct(direct);
+    }
+
+    /// Tells the voice server whose voice we need, when that changed.
+    fn set_channels(&mut self, channels: BTreeSet<String>) {
+        let Some(s) = &self.session else { return };
+        if channels != self.channels {
+            let keys = channels.iter().filter_map(|c| ChannelKey::new(c.as_str()).ok()).collect();
+            if s.client().set_subscriptions(keys).is_ok() {
+                self.channels = channels;
+            }
+        }
+    }
+
+    fn apply(&mut self) {
         let Some(s) = &self.session else { return };
         {
             let mut t = s.transmitter();
             t.set_exclusive(false);
-            t.set_activation(self.wanted.activation);
-            t.set_noise(self.wanted.noise);
-            t.set_agc(self.wanted.agc);
-            let _ = t.set_quality(self.wanted.quality);
-            t.set_direct_ptt(self.wanted.ptt || self.wanted.forced);
-            t.set_muted(self.wanted.muted);
+            t.set_activation(self.audio.activation);
+            t.set_noise(self.audio.noise);
+            t.set_agc(self.audio.agc);
+            let _ = t.set_quality(self.quality);
+            t.set_direct_ptt(self.ptt || self.forced);
+            t.set_muted(self.muted);
             t.set_loopback(DIRECT_TX, true);
-            t.set_direct(self.wanted.identity.as_ref().map(direct_outgoing));
         }
-        let _ = s
-            .client()
-            .set_subscriptions(vec![ChannelKey::new(CHANNEL).expect("valid key")]);
+        self.set_direct();
     }
 
     fn take_session(&mut self) -> Option<Arc<VoiceSession>> {
         self.generation += 1;
         self.connecting = false;
+        self.channels.clear();
         plugin::PLUGIN.my_peer.store(0, std::sync::atomic::Ordering::Relaxed);
         self.session.take()
     }
 }
 
+/// Sends something to the voice server's application. False if we aren't connected.
+pub fn tell(msg: &ToServer) -> bool {
+    let session = st().session.clone();
+    session.is_some_and(|s| s.client().app(encode(msg)).is_ok())
+}
+
 /// Runs the plugin's actions on the network side. Never call with the plugin state locked.
 pub fn apply(actions: Vec<Action>) {
-    if actions.is_empty() {
-        return;
-    }
-    let mut s = st();
     for a in actions {
         match a {
+            Action::Broadcast(Broadcast::Presence { nick, volume }) => {
+                tell(&ToServer::Presence { nick, volume });
+            }
             Action::Broadcast(b) => {
-                if let Some(sess) = &s.session {
-                    let _ = sess.client().broadcast(b.encode());
-                }
+                tell(&ToServer::Game(b.encode()));
             }
             Action::ForceVoice(on) => {
-                s.wanted.forced = on;
+                let mut s = st();
+                s.forced = on;
                 if let Some(sess) = &s.session {
-                    sess.transmitter().set_direct_ptt(s.wanted.ptt || on);
+                    sess.transmitter().set_direct_ptt(s.ptt || on);
                 }
             }
             Action::Identity { nick, volume } => {
-                let id = (nick, volume);
-                if let Some(sess) = &s.session {
-                    sess.transmitter().set_direct(Some(direct_outgoing(&id)));
-                }
-                s.wanted.identity = Some(id);
+                let mut s = st();
+                s.identity = Some((nick, volume));
+                s.set_direct();
+            }
+            Action::Radio(freq) => {
+                let mut s = st();
+                s.radio = freq;
+                s.set_direct();
             }
         }
     }
 }
 
-fn presence() -> Option<Broadcast> {
-    let p = plugin::state();
-    (!p.my_nick.is_empty()).then(|| Broadcast::Presence {
-        nick: p.my_nick.clone(),
-        volume: p.my_voice_volume,
-    })
+fn update_channels() {
+    let current = st().channels.clone();
+    let wanted = routing::channels(&plugin::state(), &current);
+    st().set_channels(wanted);
 }
 
-/// The background tick: delayed tangent releases, game timeout, presence announcements.
+/// Opens the devices again if they need it. On a thread of its own: that takes a while.
+fn watch_devices() {
+    let session = {
+        let mut s = st();
+        let (input, output) = (s.audio.input.clone(), s.audio.output.clone());
+        if s.session.is_none() || !s.devices.due(input.as_deref(), output.as_deref(), Instant::now()) {
+            return;
+        }
+        s.session.clone()
+    };
+    std::thread::spawn(move || {
+        let list = list_devices();
+        let mut s = st();
+        let (input, output) = (s.audio.input.clone(), s.audio.output.clone());
+        let plan = s.devices.plan(&list, input.as_deref(), output.as_deref(), Instant::now());
+        drop(s);
+        if let (Some((chosen_in, chosen_out)), Some(session)) = (plan, session) {
+            tracing::info!("opening the audio devices again");
+            session.set_devices(input.filter(|_| chosen_in), output.filter(|_| chosen_out));
+        }
+        st().devices.done(Instant::now());
+    });
+}
+
+/// The background tick: delayed tangent releases, game timeout, where we are, routing.
 pub fn start_ticker() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         std::thread::Builder::new()
             .name("tfar-voice-tick".into())
             .spawn(|| {
-                let mut last_presence = Instant::now() - Duration::from_secs(60);
+                let (mut place, mut playing) = (Place::Channel, false);
+                let mut last_channels = Instant::now();
                 loop {
                     std::thread::sleep(Duration::from_millis(10));
                     let mut actions = Vec::new();
                     commands::tick(&mut actions);
-                    if last_presence.elapsed() > Duration::from_secs(3) {
-                        last_presence = Instant::now();
-                        if let Some(b) = presence() {
-                            actions.push(Action::Broadcast(b));
-                        }
-                    }
                     apply(actions);
+
+                    let (now, plays, ended) = {
+                        let p = plugin::state();
+                        (p.place(), p.playing(), p.mission_ended)
+                    };
+                    let moved = now != place;
+                    if moved {
+                        tracing::info!(from = ?place, to = ?now, "voice follows");
+                        place = now;
+                        st().set_direct();
+                    }
+                    if plays != playing {
+                        playing = plays;
+                        report(|l| l.playing(playing, ended));
+                    }
+                    if moved || last_channels.elapsed() > Duration::from_millis(100) {
+                        last_channels = Instant::now();
+                        update_channels();
+                        watch_devices();
+                    }
                 }
             })
             .expect("spawning tick thread");
     });
 }
 
-/// voice:connect [address, token, fingerprint]
-pub fn connect(address: String, token: String, fingerprint: String) -> Result<String, String> {
-    let token = Token::from_hex(&token).ok_or("invalid token")?;
-    let fingerprint = parse_fingerprint(&fingerprint).ok_or("invalid fingerprint")?;
+/// Connects to a voice server instead of the one before. The listener hears how it went.
+pub fn connect(
+    address: String,
+    fingerprint: Option<[u8; 32]>,
+    login: impl FnOnce(LoginContext) -> Vec<u8> + Send + 'static,
+) {
     let (old, generation, config) = {
         let mut s = st();
-        if s.connecting {
-            return Ok("connecting".into());
-        }
         let old = s.take_session();
         s.connecting = true;
-        s.address.clone_from(&address);
         let config = SessionConfig {
-            activation: s.wanted.activation,
-            input_device: s.wanted.input.clone(),
-            output_device: s.wanted.output.clone(),
+            activation: s.audio.activation,
+            input_device: s.audio.input.clone(),
+            output_device: s.audio.output.clone(),
             ..SessionConfig::default()
         };
         (old, s.generation, config)
@@ -200,18 +298,12 @@ pub fn connect(address: String, token: String, fingerprint: String) -> Result<St
     start_ticker();
     runtime::get().spawn(async move {
         let result = async {
-            let (client, events) = Client::connect(&address, fingerprint, token)
-                .await
-                .map_err(|e| e.to_string())?;
-            let peer = client.peer_id();
-            let (session, events) = VoiceSession::start(
-                client,
-                events,
-                config,
-                Box::new(plugin::render::TfarRenderer::new()),
-            )
-            .map_err(|e| e.to_string())?;
-            Ok::<_, String>((peer, session, events))
+            let (client, events) = Client::login(&address, fingerprint, login).await?;
+            let (peer, server) = (client.peer_id(), client.fingerprint());
+            let renderer = Box::new(plugin::render::TfarRenderer::new());
+            let (session, events) =
+                VoiceSession::start(client, events, config, renderer).map_err(|e| Error::Protocol(e.to_string()))?;
+            Ok::<_, Error>((peer, server, session, events))
         }
         .await;
         let mut s = st();
@@ -220,38 +312,42 @@ pub fn connect(address: String, token: String, fingerprint: String) -> Result<St
         }
         s.connecting = false;
         match result {
-            Ok((peer, session, events)) => {
+            Ok((peer, server, session, events)) => {
                 tracing::info!(%peer, %address, "connected to voice server");
+                let presence = {
+                    // Peer ids are per voice server.
+                    let mut p = plugin::state();
+                    p.uids.clear();
+                    p.peers.clear();
+                    (!p.my_nick.is_empty()).then(|| (p.my_nick.clone(), p.my_voice_volume))
+                };
                 plugin::PLUGIN.my_peer.store(peer.0, std::sync::atomic::Ordering::Relaxed);
                 s.session = Some(Arc::new(session));
-                s.last_error.clear();
                 s.last_stats = None;
-                if s.wanted.identity.is_none() {
-                    let p = plugin::state();
-                    if !p.my_nick.is_empty() {
-                        s.wanted.identity = Some((p.my_nick.clone(), p.my_voice_volume));
-                    }
-                }
+                s.devices = devices::Watch::default();
                 s.apply();
                 drop(s);
-                if let Some(b) = presence() {
-                    apply(vec![Action::Broadcast(b)]);
+                if let Some((nick, volume)) = presence {
+                    tell(&ToServer::Presence { nick, volume });
                 }
+                report(|l| l.connected(server));
                 std::thread::Builder::new()
                     .name("tfar-voice-events".into())
                     .spawn(move || pump(&events, generation))
                     .expect("spawning event thread");
-                emit("connected", &format!("[{}]", peer.0));
             }
             Err(e) => {
                 tracing::warn!(error = %e, %address, "could not connect to voice server");
-                s.last_error.clone_from(&e);
                 drop(s);
-                emit("connect_failed", &format!("[{}]", q(&e)));
+                report(|l| l.failed(e));
             }
         }
     });
-    Ok("ok".into())
+}
+
+pub fn disconnect() {
+    let old = st().take_session();
+    drop(old);
 }
 
 fn pump(events: &std::sync::mpsc::Receiver<SessionEvent>, generation: u64) {
@@ -263,233 +359,187 @@ fn pump(events: &std::sync::mpsc::Receiver<SessionEvent>, generation: u64) {
         match ev {
             SessionEvent::Server(ServerMsg::TransmissionStarted { speaker, metadata, .. }) => {
                 if Some(speaker) != me {
-                    commands::remote_talk(speaker, TxMeta::decode(&metadata), true);
+                    if plugin::state().in_game {
+                        commands::remote_talk(speaker, TxMeta::decode(&metadata), true);
+                    }
+                    report(|l| l.talking(Some(speaker.0), true));
                 }
             }
             SessionEvent::Server(ServerMsg::TransmissionEnded { speaker, .. }) => {
                 if Some(speaker) != me {
                     commands::remote_talk(speaker, None, false);
+                    report(|l| l.talking(Some(speaker.0), false));
                 }
             }
-            SessionEvent::Server(ServerMsg::Broadcast { speaker, data, .. }) => {
-                if let Some(b) = Broadcast::decode(&data) {
-                    commands::remote(speaker, b);
-                }
-            }
+            SessionEvent::Server(ServerMsg::App { data }) => report(|l| l.message(data)),
             SessionEvent::Server(ServerMsg::Error { message }) => {
-                tracing::warn!(%message, "voice server refused a request");
+                tracing::debug!(%message, "voice server refused a request");
             }
             SessionEvent::Server(_) => {}
             SessionEvent::Transmitting { tx, active } => {
                 if tx == DIRECT_TX {
                     commands::local_talk(active);
+                    report(|l| l.talking(None, active));
                 }
             }
-            SessionEvent::Device(d) => tracing::info!(?d, "audio device"),
+            SessionEvent::Device(d) => {
+                tracing::info!(?d, "audio device");
+                st().devices.event(&d, Instant::now());
+            }
             SessionEvent::Closed { reason } => {
-                let old = {
-                    let mut s = st();
-                    s.last_error.clone_from(&reason);
-                    s.take_session()
-                };
+                let old = st().take_session();
                 drop(old);
                 commands::local_talk(false);
                 tracing::info!(%reason, "disconnected from voice server");
-                emit("disconnected", &format!("[{}]", q(&reason)));
+                report(|l| l.closed(reason));
                 return;
             }
         }
     }
 }
 
-/// voice:disconnect
-pub fn disconnect() -> String {
-    let old = st().take_session();
-    drop(old);
-    "ok".into()
+// ---- what the voice server's application says ---------------------------------------------------
+
+/// Another player on our Arma server.
+pub fn met(peer: u32, uid: String, nick: String, volume: i32) {
+    plugin::state().uids.insert(PeerId(peer), uid);
+    commands::remote(PeerId(peer), Broadcast::Presence { nick, volume });
 }
 
-/// voice:status -> "connected" | "connecting" | "disconnected"
-pub fn status() -> String {
-    let s = st();
-    match (&s.session, s.connecting) {
-        (Some(_), _) => "connected",
-        (None, true) => "connecting",
-        _ => "disconnected",
+/// A message from the game of another player on our Arma server.
+pub fn from_fellow(peer: u32, data: &[u8]) {
+    if let Some(b) = Broadcast::decode(data) {
+        commands::remote(PeerId(peer), b);
     }
-    .into()
 }
 
-/// voice:stats -> [state, address, rttMs, lossOutPct, lossInPct, kbitIn, kbitOut, playing, lastError]
-pub fn stats() -> String {
-    let mut s = st();
-    let state = status_of(&s);
-    let Some(session) = s.session.clone() else {
-        return format!("[{},{},0,0,0,0,0,0,{}]", q(state), q(&s.address), q(&s.last_error));
-    };
-    let now = Instant::now();
-    let c = session.client().stats();
-    let (kin, kout) = match s.last_stats {
-        Some((then, prev)) => {
-            let secs = now.duration_since(then).as_secs_f64().max(0.001);
-            (
-                c.rx_bytes.saturating_sub(prev.rx_bytes) as f64 * 8.0 / 1000.0 / secs,
-                c.tx_bytes.saturating_sub(prev.tx_bytes) as f64 * 8.0 / 1000.0 / secs,
-            )
+pub fn gone(peer: u32) {
+    commands::peer_gone(PeerId(peer));
+}
+
+/// The Arma server we play on.
+pub fn set_game(game: Option<u64>) {
+    let changed = {
+        let mut p = plugin::state();
+        let new = game.unwrap_or(0);
+        let changed = p.game != new;
+        if changed {
+            p.uids.clear();
         }
-        None => (0.0, 0.0),
+        p.game = new;
+        changed
     };
-    s.last_stats = Some((now, c));
-    let lost_out = if c.sent_packets == 0 { 0.0 } else { c.lost_packets as f64 / c.sent_packets as f64 * 100.0 };
-    let (lost_in, playing) = {
-        let m = session.mixer();
-        (m.totals().loss() * 100.0, m.playing())
-    };
-    format!(
-        "[{},{},{:.1},{:.2},{:.2},{:.1},{:.1},{},{}]",
-        q(state),
-        q(&s.address),
-        c.rtt.as_secs_f64() * 1000.0,
-        lost_out,
-        lost_in,
-        kin,
-        kout,
-        playing,
-        q("")
-    )
-}
-
-fn status_of(s: &State) -> &'static str {
-    match (&s.session, s.connecting) {
-        (Some(_), _) => "connected",
-        (None, true) => "connecting",
-        _ => "disconnected",
+    if changed {
+        st().set_direct();
+        update_channels();
     }
 }
 
-/// vox:settings ["vad"|"ptt", openDb, closeDb]
-pub fn vox_settings(mode: String, open_db: f32, close_db: f32) -> Result<String, String> {
-    let mode = match mode.as_str() {
-        "vad" => ActivationMode::Voice,
-        "ptt" => ActivationMode::PushToTalk,
-        o => return Err(format!("unknown mode {o}")),
-    };
+pub fn set_channel(id: Option<u32>) {
+    plugin::state().channel = id.map(channel_key);
+    st().set_direct();
+    update_channels();
+}
+
+pub fn set_channels_only(on: bool) {
+    plugin::state().channels_only = on;
+}
+
+/// How loud others are in the channels, 1 is normal.
+pub fn set_channel_volume(volume: f32) {
+    plugin::state().channel_volume = volume.clamp(0.0, 2.0);
+}
+
+// ---- settings and state -------------------------------------------------------------------------
+
+#[must_use]
+pub fn is_connected() -> bool {
+    st().session.is_some()
+}
+
+#[must_use]
+pub fn is_connecting() -> bool {
+    st().connecting
+}
+
+/// Our name in the channels.
+pub fn set_name(name: &str) {
     let mut s = st();
-    s.wanted.activation = ActivationConfig {
-        mode,
-        open_db,
-        close_db: close_db.min(open_db),
-        ..s.wanted.activation
-    };
+    s.name = name.into();
+    s.set_direct();
+}
+
+pub fn set_audio(audio: Audio) {
+    let mut s = st();
+    let devices = (s.audio.input != audio.input) || (s.audio.output != audio.output);
+    let monitor = (s.audio.input != audio.input || s.audio.noise != audio.noise).then(|| s.monitor.take()).flatten();
+    s.audio = audio;
+    let session = s.session.clone();
+    if let Some(sess) = &session {
+        let mut t = sess.transmitter();
+        t.set_activation(s.audio.activation);
+        t.set_noise(s.audio.noise);
+        t.set_agc(s.audio.agc);
+    }
+    let (input, output) = (s.audio.input.clone(), s.audio.output.clone());
+    drop(s);
+    if monitor.is_some() {
+        drop(monitor);
+        listen_to_microphone(true);
+    }
+    if devices && let Some(sess) = session {
+        sess.set_devices(input, output);
+    }
+}
+
+pub fn set_quality(preset: u8) {
+    let Some(quality) = VoiceQuality::from_index(preset) else { return };
+    let mut s = st();
+    s.quality = quality;
     if let Some(sess) = &s.session {
-        sess.transmitter().set_activation(s.wanted.activation);
+        let _ = sess.transmitter().set_quality(quality);
     }
-    Ok("ok".into())
 }
 
-/// vox:ptt [pressed] (direct speech key)
-pub fn vox_ptt(pressed: bool) -> String {
+/// The push-to-talk key.
+pub fn push_to_talk(pressed: bool) {
     let mut s = st();
-    s.wanted.ptt = pressed;
+    s.ptt = pressed;
     if let Some(sess) = &s.session {
-        sess.transmitter().set_direct_ptt(pressed || s.wanted.forced);
+        sess.transmitter().set_direct_ptt(pressed || s.forced);
     }
-    "ok".into()
 }
 
-/// vox:mute [muted]
-pub fn vox_mute(muted: bool) -> String {
+pub fn mute(muted: bool) {
     let mut s = st();
-    s.wanted.muted = muted;
+    s.muted = muted;
     if let Some(sess) = &s.session {
         sess.transmitter().set_muted(muted);
     }
-    "ok".into()
 }
 
-/// vox:noise [suppress, speechDetection]
-pub fn vox_noise(suppress: bool, speech_gate: bool) -> String {
-    let noise = NoiseConfig { suppress, speech_gate };
-    let mut s = st();
-    s.wanted.noise = noise;
-    if let Some(sess) = &s.session {
-        sess.transmitter().set_noise(noise);
-    }
-    "ok".into()
+#[must_use]
+pub fn audio_devices() -> DeviceList {
+    list_devices()
 }
 
-/// vox:quality [0..3]
-pub fn vox_quality(preset: u8) -> Result<String, String> {
-    let quality = VoiceQuality::from_index(preset).ok_or_else(|| format!("unknown preset {preset}"))?;
-    let mut s = st();
-    s.wanted.quality = quality;
-    if let Some(sess) = &s.session {
-        sess.transmitter().set_quality(quality).map_err(|e| e.to_string())?;
-    }
-    Ok("ok".into())
-}
-
-/// vox:agc [enabled, targetDb, maxGainDb]
-pub fn vox_agc(enabled: bool, target_db: f32, max_gain_db: f32) -> String {
-    let agc = AgcConfig {
-        enabled,
-        target_db: target_db.clamp(-40.0, -6.0),
-        max_gain_db: max_gain_db.clamp(0.0, 30.0),
-    };
-    let mut s = st();
-    s.wanted.agc = agc;
-    if let Some(sess) = &s.session {
-        sess.transmitter().set_agc(agc);
-    }
-    "ok".into()
-}
-
-/// audio:devices -> [[[id, name], …inputs], [[id, name], …outputs]]
-pub fn audio_devices() -> String {
-    let d = list_devices();
-    let fmt = |v: Vec<acre2_voice_client::audio::AudioDevice>| {
-        v.into_iter()
-            .map(|d| format!("[{},{}]", q(&d.id), q(&d.name)))
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    format!("[[{}],[{}]]", fmt(d.inputs), fmt(d.outputs))
-}
-
-/// audio:select [inputId, outputId] ("" = system default)
-pub fn audio_select(input: String, output: String) -> String {
-    let mut s = st();
-    let ne = |x: String| (!x.is_empty()).then_some(x);
-    let (input, output) = (ne(input), ne(output));
-    if s.wanted.input == input && s.wanted.output == output {
-        return "ok".into();
-    }
-    s.wanted.input = input;
-    s.wanted.output = output;
-    if let Some(sess) = &s.session {
-        sess.set_devices(s.wanted.input.clone(), s.wanted.output.clone());
-    }
-    "ok".into()
-}
-
-/// audio:level -> mic level dBFS
-pub fn audio_level() -> String {
+/// Level of the microphone in dBFS.
+#[must_use]
+pub fn level() -> f32 {
     let s = st();
-    let l = match (&s.session, &s.monitor) {
+    match (&s.session, &s.monitor) {
         (Some(sess), _) => sess.mic_level_db(),
         (None, Some(m)) => m.level_db(),
         _ => -100.0,
-    };
-    format!("{l:.1}")
+    }
 }
 
-/// audio:monitor [enabled]: mic meter while not connected.
-pub fn audio_monitor(enabled: bool) -> String {
+/// Lets `level` work while we aren't connected.
+pub fn listen_to_microphone(on: bool) {
     let mut s = st();
-    if enabled {
+    if on && s.session.is_none() {
         if s.monitor.is_none() {
-            let input = s.wanted.input.clone();
-            let noise = s.wanted.noise;
+            let (input, noise) = (s.audio.input.clone(), s.audio.noise);
             s.monitor = Some(MicMonitor::start(input, Arc::new(|_| {}), noise));
         }
     } else {
@@ -497,5 +547,31 @@ pub fn audio_monitor(enabled: bool) -> String {
         drop(s);
         drop(old);
     }
-    "ok".into()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Stats {
+    pub rtt_ms: f64,
+    pub loss_out: f64,
+    pub loss_in: f64,
+    pub kbit_in: f64,
+    pub kbit_out: f64,
+}
+
+/// How good the connection is, since the last call.
+#[must_use]
+pub fn stats() -> Option<Stats> {
+    let mut s = st();
+    let session = s.session.clone()?;
+    let (now, c) = (Instant::now(), session.client().stats());
+    let kbit = |new: u64, old: u64, secs: f64| new.saturating_sub(old) as f64 * 8.0 / 1000.0 / secs;
+    let (kbit_in, kbit_out) = s.last_stats.map_or((0.0, 0.0), |(then, old)| {
+        let secs = now.duration_since(then).as_secs_f64().max(0.001);
+        (kbit(c.rx_bytes, old.rx_bytes, secs), kbit(c.tx_bytes, old.tx_bytes, secs))
+    });
+    s.last_stats = Some((now, c));
+    drop(s);
+    let loss_out = if c.sent_packets == 0 { 0.0 } else { c.lost_packets as f64 / c.sent_packets as f64 * 100.0 };
+    let loss_in = session.mixer().totals().loss() * 100.0;
+    Some(Stats { rtt_ms: c.rtt.as_secs_f64() * 1000.0, loss_out, loss_in, kbit_in, kbit_out })
 }

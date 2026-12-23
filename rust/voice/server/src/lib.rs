@@ -7,7 +7,8 @@
 //! [`Target::Spatial`]: acre2_voice_proto::Target::Spatial
 //! [`Target::Channel`]: acre2_voice_proto::Target::Channel
 
-pub mod config;
+pub mod app;
+mod config;
 pub mod identity;
 mod net;
 pub mod ratelimit;
@@ -17,4 +18,4 @@ pub mod world;
 
 pub use config::Config;
 pub use identity::Identity;
-pub use net::{Server, close_code};
+pub use net::{Handle, Server, close_code};

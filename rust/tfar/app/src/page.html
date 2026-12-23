@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TFAR Voice</title>
+<link rel="icon" href="__ICON__">
+<style>
+/*common.css*/
+nav { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+nav button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 7px 14px; }
+nav button[aria-selected=true] { border-color: var(--accent); font-weight: 600; }
+#mic { font-weight: 600; }
+#mic.off { background: var(--bad); border-color: var(--bad); color: var(--panel); }
+#where { border-left: 5px solid var(--accent); }
+#channels { display: grid; gap: 10px; }
+.channel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.channel > button { display: flex; width: 100%; gap: 10px; border: 0; border-radius: 0; padding: 10px 14px; text-align: left; font-weight: 600; }
+.channel > button:hover { background: var(--hover); }
+.channel.mine { border-color: var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
+.channel.mine > button { cursor: default; background: transparent; }
+#gather { margin-bottom: 10px; }
+.channel ul { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 0 14px 12px; }
+.person { display: inline-flex; align-items: center; gap: 7px; border: 1px solid transparent; border-radius: 14px; padding: 2px 10px 2px 6px; }
+.person i { width: 11px; height: 11px; border-radius: 50%; background: var(--line); }
+.person.talking { border-color: var(--good); } .person.talking i { background: var(--good); }
+.person.away { color: var(--soft); }
+#meter { position: relative; flex: 1 1 260px; height: 16px; border-radius: 8px; background: var(--line); overflow: hidden; }
+#level { height: 100%; width: 0; background: var(--soft); } #level.open { background: var(--good); }
+#mark { position: absolute; top: 0; bottom: 0; width: 3px; background: var(--ink); }
+#threshold { flex: 1 1 260px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>TFAR Voice</h1>
+    <span id="link" class="soft grow"></span>
+    <button type="button" id="mic"></button>
+  </header>
+  <p id="message" role="status"></p>
+  <section id="where" hidden></section>
+  <section id="teamspeak" hidden><strong class="bad">TeamSpeak with the TFAR plugin is running.</strong> Arma can only talk to one of the two. Close TeamSpeak, or you have no voice in the game.</section>
+
+  <section id="problem" hidden><h2 id="problem-title"></h2><p id="problem-text"></p><form id="problem-form" class="row"></form></section>
+
+  <nav role="tablist">
+    <button type="button" role="tab" data-tab="talk">Channels</button>
+    <button type="button" role="tab" data-tab="sound">Sound and keys</button>
+    <button type="button" role="tab" data-tab="servers">Voice servers</button>
+    <button type="button" role="tab" data-tab="admin" id="admin-tab" hidden>Admin</button>
+  </nav>
+
+  <div data-page="talk"><div id="channels"></div></div>
+
+  <div data-page="sound" hidden>
+    <section class="rows">
+      <h2>Microphone</h2>
+      <label class="row"><span class="name">Device</span><select id="input"></select></label>
+      <div id="mode"></div>
+      <div class="row"><span class="name">Level</span><div id="meter"><div id="level"></div><div id="mark"></div></div></div>
+      <label class="row"><span class="name">Opens above</span><input type="range" id="threshold" min="-70" max="-10" step="1"><span id="threshold-text" class="soft"></span></label>
+      <p class="soft small">Speak normally: the bar has to pass the mark. When you only type, it shouldn't.</p>
+      <label class="row"><span class="name">Remove background noise</span><input type="checkbox" id="noise"></label>
+      <label class="row"><span class="name">Open for speech only</span><input type="checkbox" id="speech"></label>
+      <label class="row"><span class="name">Even out how loud I am</span><input type="checkbox" id="gain"></label>
+    </section>
+    <section class="rows">
+      <h2>Headphones</h2>
+      <label class="row"><span class="name">Device</span><select id="output"></select></label>
+      <label class="row"><span class="name">Loudness in the channels</span><input type="range" id="volume" min="0" max="2" step="0.05"><span id="volume-text" class="soft"></span></label>
+    </section>
+    <section class="rows">
+      <h2>Keys</h2>
+      <div class="row"><span class="name">Talk (push-to-talk)</span><button type="button" id="talk-key"></button></div>
+      <div class="row"><span class="name">Microphone off and on</span><button type="button" id="mute-key"></button></div>
+      <p class="soft small">They work in every window, also in Arma. Click one, then press the new key. Delete removes it, Escape leaves it.</p>
+    </section>
+  </div>
+
+  <div data-page="servers" hidden>
+    <section><h2>Your name</h2><form id="name-form" class="row"><input id="name" maxlength="40" aria-label="Your name"><button>Save</button></form></section>
+    <section><h2>Voice servers</h2><ul id="servers" class="rows"></ul></section>
+    <section>
+      <h2>Add a voice server</h2>
+      <form id="add" class="row">
+        <input id="address" placeholder="voice.example.org" aria-label="Address" size="28">
+        <input id="password" type="password" placeholder="Password" aria-label="Password" autocomplete="off">
+        <button class="main">Connect</button>
+      </form>
+      <p class="soft small">Or just join its Arma server with the mod: then it's added by itself, without a password.</p>
+    </section>
+    <section><label class="row"><span class="name">Start with Windows</span><input type="checkbox" id="autostart"></label><p id="version" class="soft small"></p></section>
+  </div>
+
+  <div data-page="admin" hidden>
+    <section><h2>Everyone here</h2><div class="row" id="gather"></div><div class="scroll"><table><thead><tr><th>Name</th><th>Where</th><th>Voice</th><th></th></tr></thead><tbody id="people"></tbody></table></div></section>
+    <section><h2>Rules</h2><div class="rows" id="rules"></div></section>
+    <section><h2>Banned</h2><ul id="bans" class="rows"></ul></section>
+  </div>
+</main>
+<script>
+/*common.js*/
+const GONE = "TFAR Voice isn't running. Start it again.";
+let s = null, tab = "", noticed = -1, devices = "", chosen = false;
+
+const gone = () => { say(GONE, true); document.querySelectorAll("nav, [data-page], #where, #problem, #teamspeak").forEach(e => { e.hidden = true; }); chosen = false; };
+const show = name => {
+  tab = name;
+  document.querySelectorAll("[data-page]").forEach(e => { e.hidden = e.dataset.page !== name; });
+  document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
+  if (name === "sound") loadDevices();
+};
+document.querySelectorAll("[data-tab]").forEach(b => { b.onclick = () => show(b.dataset.tab); });
+const set = (what, value) => act("set", what, value);
+const admin = (...words) => act("admin", ...words);
+
+const badges = p => [p.admin && "admin", p.playing && !s.rules.channels_only && "in the game", p.muted && "muted by an admin", p.mic_off && "microphone off"].filter(Boolean).join(", ");
+const person = p => {
+  const li = el("li", undefined, "person");
+  if (p.talking) li.classList.add("talking");
+  if (p.playing && !s.rules.channels_only) li.classList.add("away");
+  li.append(el("i"), el("span", p.id === s.you.id ? `${p.name} (you)` : p.name));
+  const about = badges(p);
+  if (about) li.append(el("span", about, "soft small"));
+  return li;
+};
+const channels = () => {
+  const me = s.people.find(p => p.id === s.you.id);
+  return s.channels.map(c => {
+    const box = el("div", undefined, "channel"), here = s.people.filter(p => p.channel === c.id).sort((a, b) => a.name.localeCompare(b.name));
+    const mine = me && me.channel === c.id;
+    const b = button("", () => { if (!mine) act("channel", c.id); });
+    b.append(el("span", c.name, "grow"), el("span", mine ? "You are here" : "Join", mine ? "good small" : "soft small"), el("span", here.length || "", "soft small"));
+    if (mine) { box.classList.add("mine"); b.setAttribute("aria-current", "true"); }
+    box.append(b);
+    if (here.length) { const ul = el("ul"); ul.append(...here.map(person)); box.append(ul); }
+    return box;
+  });
+};
+
+const problem = () => {
+  const l = s.link, box = $("problem");
+  // What to fill in or click: made once per problem, so that nothing the user types gets lost.
+  let title = "", text = l.text, make = () => [() => {}];
+  if (!s.servers.length) {
+    title = "Welcome";
+    text = "Join your Arma server with the mod, and this program finds its voice server by itself. To talk before that, add the voice server here.";
+  } else if (l.code === "needs-password" || l.code === "wrong-password") {
+    title = `${l.server || "The voice server"} needs a password`;
+    make = () => {
+      const input = el("input");
+      input.type = "password"; input.id = "typed"; input.setAttribute("aria-label", "Password"); input.autocomplete = "off";
+      return [() => act("password", input.value), input, el("button", "Connect", "main")];
+    };
+  } else if (l.code === "other-server") {
+    title = "Is this the right voice server?";
+    make = () => [() => { if (confirm("Trust this voice server from now on?")) act("trust"); }, el("button", "Trust it")];
+  } else if (l.state === "stopped") {
+    title = "Not connected";
+    make = () => [() => act("connect", s.current), el("button", "Connect again", "main")];
+  } else if (l.state === "waiting") {
+    title = "Not connected, trying again";
+  }
+  box.hidden = !title;
+  $("problem-title").textContent = title;
+  $("problem-text").textContent = text;
+  const key = title + l.code + s.current;
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    const [submit, ...parts] = make();
+    $("problem-form").onsubmit = e => { e.preventDefault(); submit(); };
+    $("problem-form").replaceChildren(...parts);
+    $("typed")?.focus();
+  }
+};
+
+const where = () => {
+  const text = {
+    briefing: "Briefing: you hear your own side or squad. Your channel waits for you.",
+    mission: "In the mission, TFAR decides whom you hear. Your channel waits for you.",
+    channel: s.playing && s.rules.channels_only ? "An admin called everyone into the channels." : "",
+  }[s.place];
+  $("where").hidden = !text;
+  $("where").textContent = text;
+};
+
+const server = (p, i) => {
+  const li = el("li", undefined, "row"), here = i === s.current && s.link.state !== "off";
+  li.append(el("strong", p.name || p.address), el("span", p.name !== p.address ? p.address : "", "soft small grow"));
+  li.append(here ? button("Disconnect", () => act("disconnect")) : button("Connect", () => act("connect", i), "main"));
+  li.append(button("Remove", () => { if (confirm(`Forget ${p.name || p.address}?`)) act("remove", i); }));
+  return li;
+};
+
+const place = p => p.playing && !s.rules.channels_only ? "In the game" : (s.channels.find(c => c.id === p.channel)?.name ?? "–");
+const adminRow = p => {
+  const tr = el("tr"), buttons = el("td");
+  const name = el("td", p.name);
+  if (!p.uid) name.append(el("span", " (no Steam ID yet)", "soft small"));
+  tr.append(name, el("td", place(p)), el("td", p.muted ? "Muted" : p.mic_off ? "Microphone off" : "On", p.muted ? "warn" : "soft"), buttons);
+  if (!p.admin || p.id === s.you.id) buttons.append(...powers(p.who, p.name, p.muted, false, true, s.channels, admin));
+  return tr;
+};
+
+const settings = () => {
+  const t = s.settings;
+  for (const id of ["noise", "speech", "gain"]) $(id).checked = t[id];
+  for (const id of ["threshold", "volume"]) if (document.activeElement !== $(id)) $(id).value = t[id];
+  $("threshold-text").textContent = `${Math.round($("threshold").value)} dB`;
+  $("volume-text").textContent = `${Math.round($("volume").value * 100)} %`;
+  $("threshold").disabled = t.push_to_talk;
+  $("mark").style.left = `${(+$("threshold").value + 80) / 0.8}%`;
+  const keyless = t.push_to_talk && !s.keys.talk;
+  draw("mode", [t.push_to_talk, keyless], () => [
+    choice("The microphone opens", [["false", "When I speak"], ["true", "While I hold a key"]], t.push_to_talk, v => set("push_to_talk", v)),
+    ...(keyless ? [el("p", "Set the talk key below, or nobody hears you.", "bad small")] : []),
+  ]);
+  for (const [id, key] of [["talk-key", "talk"], ["mute-key", "mute"]]) $(id).textContent = s.waiting === key ? "Press a key…" : (s.keys[key] || "None");
+  if (document.activeElement !== $("name")) $("name").value = t.name;
+};
+
+async function loadDevices() {
+  if (tab !== "sound") return;
+  try {
+    const text = await api("/api/devices");
+    if (text === devices) return;
+    devices = text;
+    const d = JSON.parse(text);
+    for (const [id, list, standard] of [["input", d.inputs, d.input], ["output", d.outputs, d.output]]) {
+      const now = s.settings[id], known = !now || list.some(x => x.id === now);
+      $(id).replaceChildren(new Option(`Windows' default${standard ? ` (${standard})` : ""}`, ""), ...list.map(x => new Option(x.name, x.id)));
+      if (!known) $(id).append(new Option("The chosen one, not plugged in", now));
+      $(id).value = now;
+    }
+  } catch { /* refresh says it */ }
+}
+setInterval(loadDevices, 3000);
+setInterval(async () => {
+  if (tab !== "sound" || document.hidden || !s) return;
+  try {
+    const db = +await api("/api/level");
+    $("level").style.width = `${Math.max(0, Math.min(100, (db + 80) / 0.8))}%`;
+    $("level").classList.toggle("open", s.people.some(p => p.id === s.you.id && p.talking) || (s.link.state !== "connected" && db > s.settings.threshold));
+  } catch { /* refresh says it */ }
+}, 80);
+
+async function load() {
+  s = JSON.parse(await api("/api/state"));
+  if (!chosen) { chosen = true; document.querySelector("nav").hidden = false; say(""); show(tab || (s.servers.length ? "talk" : "servers")); }
+  const l = s.link;
+  $("link").textContent = { off: "Not connected", connecting: "Connecting…", waiting: "Not connected", stopped: "Not connected", connected: `Connected to ${l.server}, ${l.ping} ms` }[l.state];
+  $("mic").textContent = s.muted ? "Microphone off" : "Microphone on";
+  $("mic").classList.toggle("off", s.muted);
+  $("mic").setAttribute("aria-pressed", String(!s.muted));
+  $("teamspeak").hidden = !s.teamspeak;
+  $("admin-tab").hidden = !s.you.admin;
+  if (tab === "admin" && !s.you.admin) show("talk");
+  problem();
+  where();
+  draw("channels", [s.channels, s.people, s.you, s.rules], channels);
+  draw("servers", [s.servers, s.current, l.state], () => s.servers.length ? s.servers.map(server) : [el("li", "None yet.", "soft")]);
+  settings();
+  $("autostart").checked = s.autostart;
+  $("version").textContent = `TFAR Voice ${s.version}`;
+  if (s.you.admin) {
+    draw("people", [s.people.map(p => ({ ...p, talking: 0 })), s.channels, s.rules], () => [...s.people].sort((a, b) => a.name.localeCompare(b.name)).map(adminRow));
+    draw("rules", s.rules, () => RULES.map(([action, label, options, value]) => choice(label, options, value(s.rules), v => admin(action, v))));
+    draw("bans", s.bans, () => banList(s.bans, admin, false));
+    draw("gather", s.channels, () => {
+      const to = el("select");
+      to.setAttribute("aria-label", "Channel");
+      to.append(...s.channels.map(c => new Option(c.name, c.id)));
+      return [button("Gather everyone in", () => admin("gather", to.value)), to];
+    });
+  }
+  const last = s.notices.at(-1);
+  if (last && last.id > noticed) { noticed = last.id; say(last.text, last.bad); }
+}
+
+$("mic").onclick = () => act("mute");
+for (const id of ["noise", "speech", "gain"]) $(id).onchange = e => set(id, e.target.checked);
+for (const id of ["input", "output"]) $(id).onchange = e => set(id, e.target.value);
+for (const id of ["threshold", "volume"]) { $(id).oninput = settings; $(id).onchange = e => { set(id, e.target.value); e.target.blur(); }; }
+$("talk-key").onclick = e => { e.target.blur(); act("key", "talk"); };
+$("mute-key").onclick = e => { e.target.blur(); act("key", "mute"); };
+$("autostart").onchange = e => act("autostart", e.target.checked);
+$("name-form").onsubmit = e => { e.preventDefault(); $("name").blur(); act("name", $("name").value); };
+$("add").onsubmit = async e => { e.preventDefault(); if (await act("add", $("address").value, $("password").value)) { $("add").reset(); show("talk"); } };
+keepLoading(load, 250);
+</script>
+</body>
+</html>
