@@ -2,7 +2,7 @@
 
 ### [Download TFAR Voice 2.0.1](https://github.com/R6BKK/tfar-voice/releases/download/v2.0.1/tfar_voice_2.0.1.zip)
 
-One zip for the server and every player. [How to install it](#quick-start) · [All versions](https://github.com/R6BKK/tfar-voice/releases)
+One zip for the server and every player. [How to install it](#quick-start) · [What's new](CHANGELOG.md)
 
 Voice for your Arma 3 group before, during and after the mission, without TeamSpeak. Outside a mission you talk in channels, as in TeamSpeak. In a mission, [Task Force Arrowhead Radio](https://github.com/michail-nikolaev/task-force-arma-3-radio) (TFAR 1.0) decides whom you hear. It switches by itself.
 

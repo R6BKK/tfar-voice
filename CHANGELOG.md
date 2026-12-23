@@ -1,6 +1,6 @@
 # Changelog
 
-Downloads are on the [releases page](https://github.com/R6BKK/tfar-voice/releases).
+The newest version is on the [releases page](https://github.com/R6BKK/tfar-voice/releases). Older ones can't be downloaded any more.
 
 ## [2.0.1] - 2026-12-23
 
@@ -48,8 +48,6 @@ Two small programs take over from TeamSpeak completely: one for every player, on
 - The super admin's page has no password any more, because it can only be opened on the server itself. The file `tfar_voice_dashboard_password.txt` is no longer used, and you can delete it.
 
 ## [1.1.1] - 2026-12-22
-
-The first version of this edition with a download.
 
 ### Fixed
 

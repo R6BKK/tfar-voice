@@ -31,11 +31,13 @@ That's all. Arma servers on the same computer connect by themselves. If the prog
 
 ### Check that it works
 
-The panel shows your Arma server under **Arma servers**. The Arma server's `.rpt` file says:
+The panel shows your Arma server under **Arma servers**. On the server, `%LOCALAPPDATA%\Arma 3\tfar_voice_server.log` says:
 
 ```
-[TFAR Voice] connected to the voice server at 127.0.0.1:9987
+connected to the voice server at 127.0.0.1:9987
 ```
+
+Once a mission is loaded, the Arma server's `.rpt` file has the same line, after `[TFAR Voice]`.
 
 ## The public address
 

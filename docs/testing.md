@@ -53,7 +53,7 @@ First set **Dead players hear the living** to **No** on the panel.
 | 19 | Promote A | A's program has an **Admin** tab, without sides or who is alive |
 | 20 | A mutes B, then unmutes them | Nobody hears B, then everyone does |
 | 21 | Switch **Voice during a mission** to the channels and back, during a mission | Everyone is in their channel at once, and then back in the mission |
-| 22 | Kick C, who then clicks **Connect again** | C is out, then back |
+| 22 | Kick C while their Arma is closed. C then clicks **Connect again** | C is out, then back |
 | 23 | Ban C, who then tries to connect. Lift the ban | C can't get in, and then can |
 | 24 ★ | Restart the voice server | Everyone is back after a few seconds |
 | 25 ★ | Restart the Arma server | Everyone keeps talking in the channels, and the next mission works |

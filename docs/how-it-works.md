@@ -17,7 +17,7 @@ Players' games never load the DLL. That is why BattlEye has nothing new to objec
 
 TFAR's extension and TeamSpeak's plugin share a piece of memory, guarded by a lock, a so-called mutex. The program creates the same memory and answers in the plugin's place.
 
-If one side kept the lock, Arma would stand still. So the program only holds it to copy a message, never while it works on one, and takes over cleanly if Arma crashes while holding it. In tests a request took less than 0.1 ms per frame on average.
+If one side kept the lock, Arma would stand still. So the program only holds it to copy a message, never while it works on one, and takes over cleanly if Arma crashes while holding it. In tests, all of TFAR's messages together took less than 0.1 ms per frame on average.
 
 Only one program can answer Arma. If TeamSpeak's plugin is already there, the program says so, keeps its hands off, and takes over once TeamSpeak is closed.
 

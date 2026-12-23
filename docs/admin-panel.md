@@ -46,9 +46,9 @@ The list shows everyone who is connected, and players on your Arma server who ha
 |---|---|
 | Mute | Nobody hears them, in the channels and in the game. They still hear the others. It lasts until you undo it or the program restarts |
 | Move to… | Into another channel. During a mission it counts for afterwards |
-| Kick | Disconnects them. They can come back, but not by themselves: they have to click **Connect again** |
+| Kick | Disconnects them. They can come back, but not by themselves: they have to click **Connect again**. In a briefing or mission, though, they are back after a few seconds: see [known problems](troubleshooting.md#known-problems) |
 | Ban | Disconnects them, and they can't come back until you lift it |
-| Promote | Makes them an admin |
+| Promote | Makes them an admin. The button is only next to players who have been on your Arma server |
 | Gather everyone in | Moves everyone into one channel, except those who are in a mission |
 
 **Bans follow the Steam account.** Whoever was on your Arma server is known by their Steam ID, so a new program doesn't help them. Someone without a Steam ID yet is banned by their program only. If they know the password, change it as well.

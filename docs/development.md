@@ -13,6 +13,7 @@
 - `rust/tfar/server`: the server program
   - `hall.rs`: who may do what: channels, rules, passes, kicks, bans
   - `run.rs`, `data.rs`, `panel.html`: keeping it running, `server.json`, the admin panel
+  - `address.rs`: finding the public IP
 - `rust/tfar/link`: what both share: messages, logging in, files, the web page's safety, the icon and the window
 - `rust/tfar/ext`: used in two ways
   - The DLL for the Arma server: `game.rs`
@@ -23,7 +24,8 @@
     - `voice.rs`, `devices.rs`: the connection, the microphone and the headphones
     - `sounds`: TFAR's radio sounds
 - `rust/voice`: the voice stack from YARD (`proto`, `net`, `codec`, `server`, `client`)
-- `tools/release.sh`: builds the zip for others
+- `tools/release.sh`: builds the zip for others. `tools/pbo.py` unpacks a `.pbo`, to look inside
+- `workshop`: text and picture for a Steam Workshop page, which doesn't exist yet
 
 The windows are plain web pages, which each program serves to its own PC only. There is no Node or npm.
 
@@ -73,6 +75,7 @@ hemtt check   # in the repository's root: the addon's scripts
 | `link/tests/goodbye.rs` | The programs' windows hear that the program ends, and close |
 | `ext/tests/arma_server.rs` | The DLL in the Arma server |
 | `ext/tests/briefing.rs` | Who is heard in the briefing |
+| `ext/tests/relay.rs` | The voice server passes voice and messages from one player to another |
 | `ext/tests/routing.rs` | Who is sent whose voice: short and long range, loudspeakers, changing frequency. Also 20,000 random situations: whoever the renderer makes audible has to be sent |
 | `ext/src/devices.rs` | Microphones that come, go, or don't open, on a simulated PC |
 
@@ -82,9 +85,10 @@ They don't cover Arma itself, BattlEye, the microphone or the headphones. For th
 
 1. Set the version in `addons/main/script_version.hpp`, `addons/main/config.cpp`, `rust/Cargo.toml` and the download link at the top of `README.md`, and add it to `CHANGELOG.md`.
 2. If anything about the connection changed, raise `PROTOCOL_VERSION` in `rust/voice/proto/src/lib.rs`, so that older versions are refused with a clear message.
-3. Commit and push. The release has to point to the source code its zip was built from, which the GPL asks for.
-4. Run `tools/release.sh` in Git Bash. It builds without the folder names of your PC, checks that none are left, and writes the zip to `.hemttout`.
-5. Publish the zip, as a pre-release until the [checklist](testing.md) has passed:
+3. Run the [tests](#tests). This also puts the new version into `rust/Cargo.lock`, without which the release script stops.
+4. Commit and push. The release has to point to the source code its zip was built from, which the GPL asks for.
+5. Run `tools/release.sh` in Git Bash. It builds without the folder names of your PC, checks that none are left, and writes the zip to `.hemttout`.
+6. Publish the zip, as a pre-release until the [checklist](testing.md) has passed:
 
    ```sh
    v=2.0.1

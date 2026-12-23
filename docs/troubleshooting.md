@@ -54,7 +54,7 @@ Windows warns about programs few people have used yet, and this one isn't signed
 
 ### The Arma server doesn't reach a voice server
 
-The Arma server's `.rpt` says why. Look for `[TFAR Voice]`.
+On the server, `%LOCALAPPDATA%\Arma 3\tfar_voice_server.log` says why. Once a mission is loaded, the Arma server's `.rpt` file does too: look for `[TFAR Voice]`.
 
 | It says | Do this |
 |---|---|
@@ -63,7 +63,7 @@ The Arma server's `.rpt` says why. Look for `[TFAR Voice]`.
 | `… isn't in the mod's folder` | Copy the whole `@tfar_voice` folder again |
 | `there are voice servers on the ports …, but none on …` | Set **UDP port** in Arma under **Options → Addon Options → Server → TFAR Voice** to one of them |
 | `no connection to the voice server at …` | It runs on another computer: its UDP port has to be open there, and the line in `tfar_voice_link.txt` has to be the current one from its panel |
-| Nothing | The mod isn't loaded on the server. Check its startup line |
+| Nothing new, or there is no such file | The mod isn't loaded on the server. Check its startup line |
 
 ### The voice server isn't running
 
@@ -78,6 +78,8 @@ The Arma server's `.rpt` says why. Look for `[TFAR Voice]`.
 | The first 4 seconds of a briefing are silent in missions with TFAR radio towers | Nothing, it comes back by itself |
 | **Dead players hear the living** is back to its old value in the next mission | It is also set in the server's `cba_settings.sqf`, which wins. Change it there |
 | Whoever hosts a game from Arma's own menu needs BattlEye off | Use a dedicated server |
+| Someone you kick during a briefing or mission is back after a few seconds | Ban them, and lift the ban later |
+| A banned player who joins the Arma server is told so in the chat every few seconds, and once that the Arma server doesn't reach a voice server | Nothing, only they see it |
 
 ## Reporting a problem
 
